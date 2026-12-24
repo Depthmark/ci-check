@@ -1,0 +1,25 @@
+# Build output
+bin/
+dist/
+*.test
+
+# Coverage and profiles
+*.out
+coverage.*
+
+# Go workspace, local to a machine
+go.work
+go.work.sum
+
+# Secrets and private keys
+.env
+*.pem
+*.key
+
+# Editors and agents
+.idea/
+.vscode/
+.DS_Store
+.claude/
+.agents/
+.opencode/
