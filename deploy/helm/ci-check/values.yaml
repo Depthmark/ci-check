@@ -1,0 +1,67 @@
+# -- Replaces the chart name in resource names
+nameOverride: ""
+# -- Replaces the full resource name
+fullnameOverride: ""
+
+image:
+  # -- Image registry
+  registry: ghcr.io
+  # -- Image repository
+  repository: depthmark/ci-check
+  # -- Image tag (defaults to the chart's appVersion)
+  tag: ""
+  # -- Image digest (`sha256:...`). When set, it replaces the tag
+  digest: ""
+  # -- Image pull policy
+  pullPolicy: IfNotPresent
+
+# -- Image pull secrets for a private registry
+imagePullSecrets: []
+
+sandbox:
+  # -- Namespace of the check pods, created before the install and for them alone: the operator closes the network of every pod in it
+  namespace: checks-sandbox
+  # -- Kind of policy that closes it: `cilium` or `kubernetes`. Required
+  networkPolicy: ""
+
+# -- Check types, by name. Each value is the `spec` of a `CheckType`
+checkTypes: {}
+
+# -- Pools of warm check pods, by name. Each value is the `spec` of a `SandboxPool`
+pools: {}
+
+operator:
+  # -- The broker, the only thing a check pod with grants reaches, as `<namespace>/<app.kubernetes.io/name>`. Without it, a pool with grants does not run
+  broker: ""
+  # -- Where the checks service exports its demand. Without it, each pool stays at its `min`
+  metricsUrl: ""
+  # -- Pod annotations
+  podAnnotations: {}
+  # -- Pod labels
+  podLabels: {}
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
+  # -- Node selector
+  nodeSelector: {}
+  # -- Tolerations
+  tolerations: []
+  # -- Affinity rules
+  affinity: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL

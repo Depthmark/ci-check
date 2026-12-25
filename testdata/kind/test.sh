@@ -1,0 +1,255 @@
+#!/usr/bin/env bash
+# Proves the chart and its operator on a throwaway kind cluster: what the check
+# pods reach, how a pool follows demand, what comes back when someone tampers,
+# and what an uninstall leaves.
+#
+#	testdata/kind/test.sh kubernetes   kind's own network and NetworkPolicy
+#	testdata/kind/test.sh cilium       Cilium, against a cluster-wide allow-all
+#
+# Needs docker, go, helm, kind and kubectl. It writes no kubeconfig but its own,
+# so it cannot reach another cluster. KEEP=1 keeps the cluster.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+flavour=${1:?kubernetes or cilium}
+cluster=ci-check-$flavour
+tmp=$(mktemp -d)
+export KUBECONFIG=$tmp/kubeconfig
+[ -n "${KEEP:-}" ] || trap 'kind delete cluster --name "$cluster"' EXIT
+
+failed=0
+expect() { # <what> <want> <got>
+  if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "FAIL  $1: want '$2', got '$3'"; failed=1; fi
+}
+eventually() { # <what> <want> <command...>: the same, given 60 seconds
+  local what=$1 want=$2 got=; shift 2
+  for _ in $(seq 60); do got=$("$@" 2>/dev/null) || true; [ "$got" = "$want" ] && break; sleep 1; done
+  expect "$what" "$want" "$got"
+}
+sandbox() { kubectl -n checks-sandbox "$@"; }
+probe() { kubectl -n "$1" exec "$2" -- checkd "$3" "$4" 2>&1 | sed 's/^closed.*/closed/'; }
+ip() { kubectl -n "$1" get pod "$2" -o jsonpath='{.status.podIP}'; }
+service() { kubectl -n "$1" get service "$2" -o jsonpath='{.spec.clusterIP}'; }
+node() { kubectl get node "$cluster-$1" -o jsonpath='{.status.addresses[0].address}'; }
+warm() { sandbox get pod -l "checks.depthmark.dev/pool=$1,checks.depthmark.dev/state=warm" -o "jsonpath={.items[$2].metadata.name}"; }
+ready() { sandbox get sandboxpool "$1" -o jsonpath='{.status.ready}/{.status.claimed}'; }
+report() { kubectl -n ci-check exec checks-service -- checkd report "$1" >/dev/null; }
+claim() { # <pod> <job> <time>: what the checks service does, refused if the pod is taken
+  sandbox patch pod "$1" --type=json -p "[
+    {\"op\":\"test\",\"path\":\"/metadata/labels/checks.depthmark.dev~1state\",\"value\":\"warm\"},
+    {\"op\":\"replace\",\"path\":\"/metadata/labels/checks.depthmark.dev~1state\",\"value\":\"claimed\"},
+    {\"op\":\"add\",\"path\":\"/metadata/annotations/checks.depthmark.dev~1claim\",\"value\":\"$2\"},
+    {\"op\":\"replace\",\"path\":\"/metadata/annotations/checks.depthmark.dev~1claimed-at\",\"value\":\"$3\"}]" >/dev/null 2>&1 && echo taken || echo refused
+}
+stand_in() { # <namespace> <name> <arguments>
+  cat <<YAML
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: $2, namespace: $1, labels: {app.kubernetes.io/name: $2}}
+spec:
+  automountServiceAccountToken: false
+  securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+  containers:
+    - {name: a, image: "$agent", command: [checkd, $3], securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}}
+YAML
+}
+check_type() { # <name> <grants>
+  cat <<YAML
+---
+apiVersion: checks.depthmark.dev/v1alpha1
+kind: CheckType
+metadata: {name: $1, namespace: checks-sandbox}
+spec: {grants: $2}
+YAML
+}
+pool_spec() { # <check type> <grants> [image]
+  echo "{checkType: $1, image: \"${3:-$agent}\", runtimeClassName: runc, min: 2, max: 6, taskTimeoutSeconds: 60, grants: $2," \
+    "resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 64Mi}}}"
+}
+pool() { # <name> <check type> <grants> [image]
+  cat <<YAML
+---
+apiVersion: checks.depthmark.dev/v1alpha1
+kind: SandboxPool
+metadata: {name: $1, namespace: checks-sandbox}
+spec: $(pool_spec "${@:2}")
+YAML
+}
+
+echo "== cluster"
+network=; [ "$flavour" = cilium ] && network='networking: {disableDefaultCNI: true, kubeProxyMode: none}'
+kind create cluster --name "$cluster" --config - <<YAML
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+$network
+nodes: [{role: control-plane}, {role: worker}]
+YAML
+if [ "$flavour" = cilium ]; then
+  helm upgrade --install cilium cilium --repo https://helm.cilium.io/ --version 1.20.2 --namespace kube-system --wait \
+    --set ipam.mode=kubernetes,kubeProxyReplacement=true,operator.replicas=1,envoy.enabled=false \
+    --set k8sServiceHost="$cluster-control-plane",k8sServicePort=6443 >/dev/null
+  kubectl apply -f - <<'YAML'
+apiVersion: cilium.io/v2
+kind: CiliumClusterwideNetworkPolicy
+metadata: {name: allow-all}
+spec:
+  endpointSelector: {}
+  enableDefaultDeny: {egress: false, ingress: false}
+  egress: [{toEntities: [all]}]
+  ingress: [{fromEntities: [all]}]
+YAML
+fi
+
+echo "== images"
+CGO_ENABLED=0 GOOS=linux go build -trimpath -o "$tmp/image/checkd" ./testdata/kind/agent
+docker build -q -t check-agent:kind -f testdata/kind/agent/Dockerfile "$tmp/image"
+docker build -q -t ci-check:kind .
+kind load docker-image --name "$cluster" check-agent:kind ci-check:kind
+for n in $(kind get nodes --name "$cluster"); do # a pool names its image by digest, which kind does not load
+  digest=$(docker exec "$n" ctr -n k8s.io images ls name==docker.io/library/check-agent:kind | awk 'NR==2{print $3}')
+  agent=docker.io/library/check-agent@$digest
+  docker exec "$n" ctr -n k8s.io images tag docker.io/library/check-agent:kind "$agent" >/dev/null
+done
+
+echo "== chart"
+for n in ci-check checks-sandbox other; do
+  kubectl create namespace "$n"
+  kubectl label namespace "$n" pod-security.kubernetes.io/enforce=restricted
+  kubectl -n "$n" wait --for=create serviceaccount/default --timeout=60s
+done
+{
+  cat <<'YAML'
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata: {name: runc}
+handler: runc
+---
+# A node that runs the API server is both to Cilium, and the kubelet that probes
+# the check pods is on it.
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata: {name: runc-control-plane}
+handler: runc
+scheduling: {nodeSelector: {node-role.kubernetes.io/control-plane: ""}, tolerations: [{operator: Exists}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: checks-service, namespace: ci-check}
+spec: {selector: {app.kubernetes.io/name: checks-service}, clusterIP: None, ports: [{port: 8080}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: checks-broker, namespace: ci-check}
+spec: {selector: {app.kubernetes.io/name: checks-broker}, ports: [{port: 8443}]}
+YAML
+  stand_in ci-check checks-service --metrics
+  stand_in ci-check checks-broker --listen=:8443
+  stand_in ci-check neighbour --listen=:8443
+  stand_in other checks-broker --listen=:8443
+} | kubectl apply -f -
+helm install ci-check deploy/helm/ci-check --namespace ci-check --wait --values - <<YAML
+image: {registry: "", repository: ci-check, tag: kind}
+sandbox: {networkPolicy: $flavour}
+operator: {broker: ci-check/checks-broker, metricsUrl: "http://checks-service.ci-check.svc:8080/metrics"}
+checkTypes: {offline: {grants: []}}
+pools: {offline: $(pool_spec offline '[]')}
+YAML
+{
+  check_type online '[github-read]'
+  # What it reaches comes from its check type alone.
+  pool online online '[]' | sed 's/runtimeClassName: runc/&-control-plane/'
+} | kubectl apply -f -
+eventually "a pool without grants fills to its minimum" 2/0 ready offline
+eventually "a pool with grants fills to its minimum, beside the API server" 2/0 ready online
+for p in "ci-check checks-service" "ci-check checks-broker" "ci-check neighbour" "other checks-broker"; do
+  set -- $p; kubectl -n "$1" wait --for=condition=Ready "pod/$2" --timeout=60s >/dev/null
+done
+
+echo "== what a check pod reaches"
+offline=$(warm offline 0) online=$(warm online 0)
+expect "with grants, the broker's pod" open "$(probe checks-sandbox "$online" dial "$(ip ci-check checks-broker):8443")"
+expect "with grants, the broker's service" open "$(probe checks-sandbox "$online" dial "$(service ci-check checks-broker):8443")"
+expect "without grants, the broker" closed "$(probe checks-sandbox "$offline" dial "$(ip ci-check checks-broker):8443")"
+for p in "$offline" "$online"; do
+  while read -r what how target; do
+    expect "${p%%-*}: $what" closed "$(probe checks-sandbox "$p" "$how" "$target" </dev/null)"
+  done <<TARGETS
+another-pod-beside-the-broker dial $(ip ci-check neighbour):8443
+the-same-name-in-another-namespace dial $(ip other checks-broker):8443
+the-checks-service dial $(ip ci-check checks-service):7443
+another-check-pod dial $(ip checks-sandbox "$(warm offline 1)"):7443
+the-api-server dial $(service default kubernetes):443
+the-api-server-at-its-node dial $(node control-plane):6443
+the-kubelet dial $(node worker):10250
+the-internet dial 1.1.1.1:443
+a-resolver-on-the-internet dns 1.1.1.1:53
+the-cluster-resolver dns $(service kube-system kube-dns):53
+TARGETS
+  # Kubernetes asks each network to close a pod before it starts. kind's own is
+  # about 0.3 s late, so only Cilium is held to it here.
+  [ "$flavour" = kubernetes ] ||
+    expect "${p%%-*}: the internet, as its first act" 1 "$(sandbox logs "$p" | grep -c 'internet at start: closed')"
+done
+expect "the checks service reaches a check pod" open "$(probe ci-check checks-service dial "$(ip checks-sandbox "$offline"):7443")"
+expect "its neighbour does not" closed "$(probe ci-check neighbour dial "$(ip checks-sandbox "$offline"):7443")"
+expect "nor does the API server's node, from which no kubelet probes this pod" closed \
+  "$(docker exec "$cluster-control-plane" timeout 3 bash -c "</dev/tcp/$(ip checks-sandbox "$offline")/7443" 2>/dev/null && echo open || echo closed)"
+
+echo "== how a check pod is confined"
+expect "root in the pod is nobody on the node" 0 "$(probe checks-sandbox "$online" cat /proc/self/uid_map | awk '$2 == 0' | grep -c .  || true)"
+expect "it holds no capability" 1 "$(probe checks-sandbox "$online" cat /proc/self/status | grep -c 'CapEff:.*0000000000000000')"
+expect "it holds no Kubernetes token" 1 "$(probe checks-sandbox "$online" cat /var/run/secrets/kubernetes.io/serviceaccount/token | grep -c 'no such file')"
+
+echo "== how a pool follows demand"
+report 'depthmark_checks_pool_waiting{pool="offline"} 4'
+eventually "four waiting jobs get four warm pods" 4/0 ready offline
+now=$(date -u +%Y-%m-%dT%H:%M:%SZ) taken=$(warm offline 0) lost=$(warm offline 1)
+expect "one job claims a pod" taken "$(claim "$taken" job-1 "$now")"
+expect "a second job cannot claim it" refused "$(claim "$taken" job-2 "$now")"
+expect "a claim from hours ago" taken "$(claim "$lost" job-3 2020-01-01T00:00:00Z)"
+eventually "both are replaced, and the old one deleted" 4/1 ready offline
+expect "the running job keeps its pod" job-1 "$(sandbox get pod "$taken" -o jsonpath='{.metadata.annotations.checks\.depthmark\.dev/claim}')"
+
+echo "== the default egress of a check type"
+got() { sandbox get pod -l "checks.depthmark.dev/pool=$1" -o 'jsonpath={range .items[*]}{.metadata.labels.checks\.depthmark\.dev/egress}/{.metadata.annotations.checks\.depthmark\.dev/grants}{"\n"}{end}' | sort -u; }
+expect "its jobs get it" broker/github-read "$(got online)"
+pool canary online '[osv]' | kubectl apply -f - >/dev/null
+eventually "a second pool adds its own" broker/osv,github-read got canary
+check_type online '[]' | kubectl apply -f - >/dev/null
+eventually "a default taken away leaves every pod of one pool" / got online
+eventually "and of the other, which keeps its own" broker/osv got canary
+expect "without it, the broker" closed "$(probe checks-sandbox "$(warm online 0)" dial "$(ip ci-check checks-broker):8443")"
+
+echo "== tampering"
+kind=networkpolicy; [ "$flavour" = cilium ] && kind=ciliumnetworkpolicy
+sandbox delete "$kind" --all >/dev/null
+sandbox patch deployment online --type=merge -p '{"spec":{"template":{"spec":{"hostUsers":true,"automountServiceAccountToken":true}}}}' >/dev/null
+policies() { sandbox get "$kind" -o name | grep -c .; }
+confinement() { sandbox get deployment online -o jsonpath='{.spec.template.spec.hostUsers}/{.spec.template.spec.automountServiceAccountToken}'; }
+eventually "deleted policies come back" 2 policies
+eventually "a weakened Deployment is put back" false/false confinement
+for bad in "$(pool bad offline '[]' check-agent:latest)" "$(pool bad offline '[]' | sed 's/runtimeClassName: runc, //')" \
+  "$(pool bad offline '[]' | sed 's/min: 2/min: 7/')" "$(pool bad offline '[]' | sed 's/limits: {memory: 64Mi}/limits: {cpu: 1}/')" \
+  "$(pool bad offline '[]' | sed 's/checkType: offline, //')" "$(check_type bad '["GET github.com"]')"; do
+  expect "an unsafe pool or check type is refused" refused "$(kubectl apply --dry-run=server -f - <<<"$bad" >/dev/null 2>&1 && echo accepted || echo refused)"
+done
+pool stuck offline '[]' | sed 's/runtimeClassName: runc/runtimeClassName: absent/' | kubectl apply -f - >/dev/null
+why() { sandbox get sandboxpool stuck -o jsonpath='{.status.message}' | grep -o 'RuntimeClass "absent" not found'; }
+eventually "a pool that cannot start says why" 'RuntimeClass "absent" not found' why
+sandbox delete sandboxpool --all >/dev/null
+pods() { sandbox get pods -o name | grep -c . || true; }
+eventually "deleted pools leave no pod, not even a claimed one" 0 pods
+
+echo "== upgrade and uninstall"
+helm show crds deploy/helm/ci-check | kubectl apply --server-side --force-conflicts -f - >/dev/null
+helm upgrade ci-check deploy/helm/ci-check --namespace ci-check --reuse-values >/dev/null
+eventually "an upgrade brings back the chart's pool, for the four jobs that still wait" 4/0 ready offline
+held=$(warm offline 0)
+expect "one job claims a pod" taken "$(claim "$held" job-4 "$(date -u +%Y-%m-%dT%H:%M:%SZ)")"
+helm uninstall ci-check --namespace ci-check --wait >/dev/null
+left() { sandbox get pods -o 'jsonpath={.items[*].metadata.name}'; }
+eventually "an uninstall leaves that pod and no other" "$held" left
+expect "its network is still closed" closed "$(probe checks-sandbox "$held" dial 1.1.1.1:443)"
+
+exit $failed

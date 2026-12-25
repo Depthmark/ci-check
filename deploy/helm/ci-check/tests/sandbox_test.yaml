@@ -1,0 +1,47 @@
+suite: sandbox
+release:
+  name: ci-check
+  namespace: ci-check
+templates:
+  - sandbox.yaml
+tests:
+  - it: holds the two accounts of the check pods, with no token, before any pool exists
+    set: {sandbox.networkPolicy: cilium}
+    asserts:
+      - hasDocuments: {count: 2}
+      - isKind: {of: ServiceAccount}
+      - equal: {path: metadata.namespace, value: checks-sandbox}
+      - equal: {path: automountServiceAccountToken, value: false}
+      - equal: {path: metadata.name, value: check-offline}
+        documentIndex: 0
+      - equal: {path: metadata.name, value: check-online}
+        documentIndex: 1
+
+  - it: writes a check type and a pool as they are, in the sandbox
+    values: [../ci/broker-values.yaml]
+    asserts:
+      - hasDocuments: {count: 6}
+      - equal: {path: metadata.namespace, value: sandbox}
+      - equal: {path: spec, value: {grants: [github-read, advisories]}}
+        documentSelector: {path: metadata.name, value: workflow-security-online}
+      - equal:
+          path: spec
+          value:
+            checkType: workflow-security-online
+            image: ghcr.io/example/workflow-scan@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+            runtimeClassName: kata
+            hostUsers: true
+            min: 1
+            max: 4
+            taskTimeoutSeconds: 600
+            grants: [github-git]
+            resources: {limits: {memory: 1Gi}}
+        documentSelector: {path: metadata.name, value: online}
+
+  - it: keeps an empty list of grants and a minimum of zero
+    values: [../ci/broker-values.yaml]
+    asserts:
+      - equal: {path: spec, value: {grants: []}}
+        documentSelector: {path: metadata.name, value: workflow-security}
+      - equal: {path: spec.min, value: 0}
+        documentSelector: {path: metadata.name, value: offline}

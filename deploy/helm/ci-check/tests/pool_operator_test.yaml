@@ -1,0 +1,93 @@
+suite: pool operator
+release:
+  name: ci-check
+  namespace: ci-check
+templates:
+  - pool-operator.yaml
+values:
+  - ../ci/offline-values.yaml
+tests:
+  - it: runs the released image as a non-root user on a read-only root
+    documentSelector: {path: kind, value: Deployment}
+    chart:
+      appVersion: 1.2.3
+    asserts:
+      - equal: {path: "spec.template.spec.containers[0].image", value: "ghcr.io/depthmark/ci-check:1.2.3"}
+      - equal: {path: "spec.template.spec.containers[0].command", value: [/pool-operator]}
+      - equal: {path: spec.template.spec.securityContext.runAsUser, value: 65532}
+      - equal: {path: spec.template.spec.securityContext.runAsNonRoot, value: true}
+      - equal: {path: "spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem", value: true}
+
+  - it: pins the image by digest when one is given
+    documentSelector: {path: kind, value: Deployment}
+    set:
+      image.digest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/depthmark/ci-check@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+
+  - it: never runs twice, not even during an upgrade
+    documentSelector: {path: kind, value: Deployment}
+    asserts:
+      - equal: {path: spec.replicas, value: 1}
+      - equal: {path: spec.strategy.type, value: Recreate}
+
+  - it: opens the sandbox to the checks service of its own namespace, and to no broker
+    documentSelector: {path: kind, value: Deployment}
+    release:
+      namespace: checks
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].env
+          value:
+            - {name: POOL_OPERATOR_NAMESPACE, value: checks-sandbox}
+            - {name: POOL_OPERATOR_SERVICE, value: checks/checks-service}
+            - {name: POOL_OPERATOR_NETWORK_POLICY, value: cilium}
+
+  - it: names the broker and the source of the demand when they are set
+    documentSelector: {path: kind, value: Deployment}
+    values: [../ci/broker-values.yaml]
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: POOL_OPERATOR_BROKER, value: checks/checks-broker}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: POOL_OPERATOR_METRICS_URL, value: "http://checks-service.checks.svc:8080/metrics"}
+
+  - it: is not a pod the sandbox lets in
+    documentSelector: {path: kind, value: Deployment}
+    asserts:
+      - equal: {path: 'spec.template.metadata.labels["app.kubernetes.io/name"]', value: pool-operator}
+
+  - it: may write one kind of policy, and read no secret
+    documentSelector: {path: kind, value: Role}
+    asserts:
+      - equal: {path: metadata.namespace, value: checks-sandbox}
+      - equal:
+          path: rules
+          value:
+            - {apiGroups: [checks.depthmark.dev], resources: [checktypes, sandboxpools], verbs: [list]}
+            - {apiGroups: [checks.depthmark.dev], resources: [sandboxpools/status], verbs: [patch]}
+            - {apiGroups: [apps], resources: [deployments], verbs: [create, patch]}
+            - {apiGroups: [""], resources: [pods], verbs: [list, delete]}
+            - {apiGroups: [cilium.io], resources: [ciliumnetworkpolicies], verbs: [create, patch]}
+
+  - it: may write the other kind instead under plain Kubernetes policies
+    documentSelector: {path: kind, value: Role}
+    set: {sandbox.networkPolicy: kubernetes}
+    asserts:
+      - lengthEqual: {path: rules, count: 5}
+      - equal:
+          path: rules[4]
+          value: {apiGroups: [networking.k8s.io], resources: [networkpolicies], verbs: [create, patch]}
+
+  - it: holds those rights in the sandbox, from its own namespace
+    documentSelector: {path: kind, value: RoleBinding}
+    release:
+      namespace: checks
+    asserts:
+      - equal: {path: metadata.namespace, value: checks-sandbox}
+      - equal: {path: roleRef.name, value: ci-check-pool-operator}
+      - equal: {path: subjects, value: [{kind: ServiceAccount, name: ci-check-pool-operator, namespace: checks}]}

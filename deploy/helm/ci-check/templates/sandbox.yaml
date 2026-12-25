@@ -1,0 +1,36 @@
+{{- /* The check pods run as these two. Bind no role to either. */ -}}
+{{- range list "check-offline" "check-online" }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ . }}
+  namespace: {{ $.Values.sandbox.namespace }}
+  labels:
+    {{- include "ci-check.labels" $ | nindent 4 }}
+automountServiceAccountToken: false
+{{- end }}
+{{- range $name, $spec := .Values.checkTypes }}
+---
+apiVersion: checks.depthmark.dev/v1alpha1
+kind: CheckType
+metadata:
+  name: {{ $name }}
+  namespace: {{ $.Values.sandbox.namespace }}
+  labels:
+    {{- include "ci-check.labels" $ | nindent 4 }}
+spec:
+  {{- toYaml $spec | nindent 2 }}
+{{- end }}
+{{- range $name, $spec := .Values.pools }}
+---
+apiVersion: checks.depthmark.dev/v1alpha1
+kind: SandboxPool
+metadata:
+  name: {{ $name }}
+  namespace: {{ $.Values.sandbox.namespace }}
+  labels:
+    {{- include "ci-check.labels" $ | nindent 4 }}
+spec:
+  {{- toYaml $spec | nindent 2 }}
+{{- end }}

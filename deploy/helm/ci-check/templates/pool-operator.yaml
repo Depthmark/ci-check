@@ -1,0 +1,114 @@
+{{- include "ci-check.validate" . -}}
+{{- $name := printf "%s-pool-operator" (include "ci-check.fullname" .) -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ci-check.labels" . | nindent 4 }}
+    {{- include "ci-check.operator.selectorLabels" . | nindent 4 }}
+---
+# Its whole access: the sandbox's namespace, and no right to read a secret or to
+# run a command in a pod.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Values.sandbox.namespace }}
+  labels:
+    {{- include "ci-check.labels" . | nindent 4 }}
+    {{- include "ci-check.operator.selectorLabels" . | nindent 4 }}
+rules:
+  - {apiGroups: [checks.depthmark.dev], resources: [checktypes, sandboxpools], verbs: [list]}
+  - {apiGroups: [checks.depthmark.dev], resources: [sandboxpools/status], verbs: [patch]}
+  - {apiGroups: [apps], resources: [deployments], verbs: [create, patch]}
+  - {apiGroups: [""], resources: [pods], verbs: [list, delete]}
+  {{- if eq .Values.sandbox.networkPolicy "cilium" }}
+  - {apiGroups: [cilium.io], resources: [ciliumnetworkpolicies], verbs: [create, patch]}
+  {{- else }}
+  - {apiGroups: [networking.k8s.io], resources: [networkpolicies], verbs: [create, patch]}
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Values.sandbox.namespace }}
+  labels:
+    {{- include "ci-check.labels" . | nindent 4 }}
+    {{- include "ci-check.operator.selectorLabels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - {kind: ServiceAccount, name: {{ $name }}, namespace: {{ .Release.Namespace }}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ci-check.labels" . | nindent 4 }}
+    {{- include "ci-check.operator.selectorLabels" . | nindent 4 }}
+spec:
+  # One replica: while it restarts, each pool keeps its size and refills.
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      {{- include "ci-check.operator.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      {{- with .Values.operator.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      labels:
+        {{- include "ci-check.labels" . | nindent 8 }}
+        {{- include "ci-check.operator.selectorLabels" . | nindent 8 }}
+        {{- with .Values.operator.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ $name }}
+      enableServiceLinks: false
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        # No port and no probe: it listens on nothing, and exits when it cannot
+        # start.
+        - name: pool-operator
+          image: {{ include "ci-check.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: [/pool-operator]
+          env:
+            - {name: POOL_OPERATOR_NAMESPACE, value: {{ .Values.sandbox.namespace | quote }}}
+            - {name: POOL_OPERATOR_SERVICE, value: {{ printf "%s/checks-service" .Release.Namespace | quote }}}
+            - {name: POOL_OPERATOR_NETWORK_POLICY, value: {{ .Values.sandbox.networkPolicy | quote }}}
+            {{- with .Values.operator.broker }}
+            - {name: POOL_OPERATOR_BROKER, value: {{ . | quote }}}
+            {{- end }}
+            {{- with .Values.operator.metricsUrl }}
+            - {name: POOL_OPERATOR_METRICS_URL, value: {{ . | quote }}}
+            {{- end }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml .Values.operator.resources | nindent 12 }}
+      {{- with .Values.operator.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.operator.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.operator.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

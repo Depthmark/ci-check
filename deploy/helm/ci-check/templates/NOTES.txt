@@ -1,0 +1,11 @@
+The pool operator runs as {{ include "ci-check.fullname" . }}-pool-operator in {{ .Release.Namespace }}, and closes the network of every pod in {{ .Values.sandbox.namespace }}.
+
+This is a preview: ci-check {{ .Chart.AppVersion }} keeps check pods ready, but reads no pull request yet.
+
+{{- if not .Values.pools }}
+
+No pool is set: write one under `pools`, and its type under `checkTypes`.
+{{- end }}
+
+See the size of each pool, and why a pod cannot start:
+  kubectl -n {{ .Values.sandbox.namespace }} get sandboxpools
