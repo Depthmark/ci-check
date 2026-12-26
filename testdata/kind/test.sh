@@ -85,6 +85,12 @@ apiVersion: kind.x-k8s.io/v1alpha4
 $network
 nodes: [{role: control-plane}, {role: worker}]
 YAML
+# On x86, kind covers two files of each node's /sys, and the kernel then refuses
+# a new /sys to a pod in its own user namespace. An uncovered copy on the node is
+# enough: https://github.com/kubernetes-sigs/kind/issues/3436
+for n in $(kind get nodes --name "$cluster"); do
+  docker exec "$n" sh -c 'mkdir /mnt/sysfs && mount -t sysfs none /mnt/sysfs'
+done
 if [ "$flavour" = cilium ]; then
   helm upgrade --install cilium cilium --repo https://helm.cilium.io/ --version 1.20.2 --namespace kube-system --wait \
     --set ipam.mode=kubernetes,kubeProxyReplacement=true,operator.replicas=1,envoy.enabled=false \
@@ -162,6 +168,11 @@ YAML
 } | kubectl apply -f -
 eventually "a pool without grants fills to its minimum" 2/0 ready offline
 eventually "a pool with grants fills to its minimum, beside the API server" 2/0 ready online
+if [ $failed = 1 ]; then # on pods that do not run, no check below means anything
+  sandbox get sandboxpools,pods -o wide
+  sandbox get events --field-selector type=Warning --sort-by=.lastTimestamp -o custom-columns=REASON:.reason,MESSAGE:.message | tail -3
+  exit 1
+fi
 for p in "ci-check checks-service" "ci-check checks-broker" "ci-check neighbour" "other checks-broker"; do
   set -- $p; kubectl -n "$1" wait --for=condition=Ready "pod/$2" --timeout=60s >/dev/null
 done
@@ -197,7 +208,7 @@ expect "nor does the API server's node, from which no kubelet probes this pod" c
   "$(docker exec "$cluster-control-plane" timeout 3 bash -c "</dev/tcp/$(ip checks-sandbox "$offline")/7443" 2>/dev/null && echo open || echo closed)"
 
 echo "== how a check pod is confined"
-expect "root in the pod is nobody on the node" 0 "$(probe checks-sandbox "$online" cat /proc/self/uid_map | awk '$2 == 0' | grep -c .  || true)"
+expect "root in the pod is nobody on the node" 1 "$(probe checks-sandbox "$online" cat /proc/self/uid_map | awk '$1 == "0" && $2 > 0' | grep -c . || true)"
 expect "it holds no capability" 1 "$(probe checks-sandbox "$online" cat /proc/self/status | grep -c 'CapEff:.*0000000000000000')"
 expect "it holds no Kubernetes token" 1 "$(probe checks-sandbox "$online" cat /var/run/secrets/kubernetes.io/serviceaccount/token | grep -c 'no such file')"
 
