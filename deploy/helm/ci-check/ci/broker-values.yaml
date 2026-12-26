@@ -1,0 +1,45 @@
+# Pools that reach a broker and follow demand, under plain Kubernetes policies.
+# Also sets every optional value.
+nameOverride: checks
+image:
+  registry: registry.example.com
+  digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  pullPolicy: Always
+imagePullSecrets: [{name: registry}]
+sandbox:
+  namespace: sandbox
+  networkPolicy: kubernetes
+checkTypes:
+  workflow-security: {grants: []}
+  workflow-security-online: {grants: [github-read, advisories]}
+pools:
+  offline:
+    checkType: workflow-security
+    image: ghcr.io/example/workflow-scan@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    runtimeClassName: runc
+    min: 0
+    max: 4
+    taskTimeoutSeconds: 120
+    resources: {limits: {memory: 1Gi}}
+  online:
+    checkType: workflow-security-online
+    image: ghcr.io/example/workflow-scan@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    runtimeClassName: kata
+    hostUsers: true
+    min: 1
+    max: 4
+    taskTimeoutSeconds: 600
+    grants: [github-git]
+    resources: {limits: {memory: 1Gi}}
+operator:
+  broker: checks/checks-broker
+  metricsUrl: http://checks-service.checks.svc:8080/metrics
+  podAnnotations: {example.com/owner: platform}
+  podLabels: {example.com/tier: checks}
+  nodeSelector: {kubernetes.io/os: linux}
+  tolerations: [{key: checks, operator: Exists}]
+  affinity:
+    nodeAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 1
+          preference: {matchExpressions: [{key: checks, operator: Exists}]}

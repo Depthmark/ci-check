@@ -1,0 +1,15 @@
+suite: refused values
+release:
+  name: ci-check
+  namespace: ci-check
+templates:
+  - pool-operator.yaml
+values:
+  - ../ci/offline-values.yaml
+tests:
+  - it: needs the kind of policy the cluster enforces
+    set: {sandbox.networkPolicy: ""}
+    asserts: [{failedTemplate: {errorPattern: sandbox.networkPolicy is required}}]
+  - it: refuses to close the operator's own namespace
+    set: {sandbox.namespace: ci-check}
+    asserts: [{failedTemplate: {errorPattern: sandbox.namespace must differ from the release's namespace}}]

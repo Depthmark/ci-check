@@ -1,0 +1,147 @@
+# A type of check, with the default egress of all its jobs.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: checktypes.checks.depthmark.dev
+spec:
+  group: checks.depthmark.dev
+  scope: Namespaced
+  names:
+    kind: CheckType
+    listKind: CheckTypeList
+    plural: checktypes
+    singular: checktype
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      additionalPrinterColumns:
+        - {name: Grants, type: string, jsonPath: .spec.grants}
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          properties:
+            metadata:
+              type: object
+              properties:
+                # The name is also a pod label, and a label ends at 63.
+                name: {type: string, maxLength: 63}
+            spec:
+              type: object
+              required: [grants]
+              properties:
+                grants:
+                  type: array
+                  description: What the broker may do for every job of this type, whichever pool runs it. An empty list is no network.
+                  x-kubernetes-list-type: set
+                  maxItems: 20
+                  items: {type: string, pattern: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'}
+---
+# The API server refuses a pool that breaks a rule below, so the operator never
+# has to: an image with no digest, no runtime class, or min above max.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: sandboxpools.checks.depthmark.dev
+spec:
+  group: checks.depthmark.dev
+  scope: Namespaced
+  names:
+    kind: SandboxPool
+    listKind: SandboxPoolList
+    plural: sandboxpools
+    singular: sandboxpool
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - {name: Check, type: string, jsonPath: .spec.checkType}
+        - {name: Ready, type: integer, jsonPath: .status.ready}
+        - {name: Target, type: integer, jsonPath: .status.target}
+        - {name: Claimed, type: integer, jsonPath: .status.claimed}
+        - {name: Waiting, type: integer, jsonPath: .status.waiting}
+        - {name: Max, type: integer, jsonPath: .spec.max}
+        - {name: Runtime, type: string, jsonPath: .spec.runtimeClassName}
+        - {name: Grants, type: string, jsonPath: .status.grants}
+        - {name: Message, type: string, jsonPath: .status.message}
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          properties:
+            metadata:
+              type: object
+              properties:
+                # The name is also a pod label, and a label ends at 63.
+                name: {type: string, maxLength: 63}
+            spec:
+              type: object
+              required: [checkType, image, runtimeClassName, min, max, taskTimeoutSeconds, resources]
+              x-kubernetes-validations:
+                - rule: self.min <= self.max
+                  message: min must be at most max
+              properties:
+                checkType:
+                  type: string
+                  description: The CheckType whose jobs the pods run. Several pools may name the same one.
+                  pattern: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
+                image:
+                  type: string
+                  description: The check image, which holds checkd, pinned by digest.
+                  pattern: '^[^@\s]+@sha256:[0-9a-f]{64}$'
+                runtimeClassName:
+                  type: string
+                  description: The RuntimeClass that isolates each pod. It also places the pods, through its own scheduling field. There is no default.
+                  minLength: 1
+                hostUsers:
+                  type: boolean
+                  description: Runs the pods without a user namespace. Set it only for a runtime class that boots a machine per pod, such as Kata.
+                  default: false
+                min:
+                  type: integer
+                  description: Warm pods that always wait for a job.
+                  minimum: 0
+                max:
+                  type: integer
+                  description: Most pods of the pool, claimed ones included. A ResourceQuota on the namespace is the hard limit.
+                  minimum: 1
+                  maximum: 1000
+                taskTimeoutSeconds:
+                  type: integer
+                  description: Longest a job may hold its pod. The operator deletes a claimed pod two minutes later.
+                  minimum: 1
+                  maximum: 7200
+                resources:
+                  type: object
+                  description: Requests and limits of the check container. Its work directory is in memory, so a memory limit is required.
+                  required: [limits]
+                  properties:
+                    requests:
+                      type: object
+                      additionalProperties: {x-kubernetes-int-or-string: true}
+                    limits:
+                      type: object
+                      maxProperties: 10
+                      additionalProperties: {x-kubernetes-int-or-string: true}
+                      x-kubernetes-validations:
+                        - rule: "'memory' in self"
+                          message: a memory limit is required
+                grants:
+                  type: array
+                  description: What the broker may do for the pods, on top of the grants of their CheckType. Without any of either, they have no network.
+                  x-kubernetes-list-type: set
+                  maxItems: 20
+                  items: {type: string, pattern: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'}
+            status:
+              type: object
+              properties:
+                target: {type: integer}
+                ready: {type: integer}
+                claimed: {type: integer}
+                waiting: {type: integer}
+                grants: {type: string}
+                message: {type: string}

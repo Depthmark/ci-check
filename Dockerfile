@@ -18,7 +18,7 @@ ARG TARGETARCH=amd64
 RUN --mount=type=cache,target=/cache/mod,sharing=locked \
     --mount=type=cache,target=/cache/build,sharing=locked \
     CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
-    go build -trimpath -ldflags="-s -w" -o /checks-service ./cmd/checks-service
+    go build -trimpath -ldflags="-s -w" -o /out/ ./cmd/...
 
 FROM cgr.dev/chainguard/static:latest@sha256:9616212efb30553fb3426d2ce6dc82ff0c0199b209052683a76401331b654b80
 
@@ -30,7 +30,8 @@ LABEL org.opencontainers.image.licenses="MIT"
 LABEL org.opencontainers.image.version="0.0.0"
 # x-release-please-end
 
-COPY --from=builder /checks-service /checks-service
+# One image holds every command; each Deployment names the one it runs.
+COPY --from=builder /out/ /
 
 # Numeric, so Kubernetes can enforce runAsNonRoot without reading /etc/passwd.
 USER 65532:65532

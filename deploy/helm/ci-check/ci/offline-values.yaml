@@ -1,0 +1,15 @@
+# One pool whose jobs have no network at all, in a cluster that runs Cilium.
+sandbox:
+  networkPolicy: cilium
+checkTypes:
+  workflow-security:
+    grants: []
+pools:
+  workflow-security-general:
+    checkType: workflow-security
+    image: ghcr.io/example/workflow-scan@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    runtimeClassName: runc
+    min: 2
+    max: 10
+    taskTimeoutSeconds: 120
+    resources: {requests: {cpu: 500m, memory: 512Mi}, limits: {memory: 1Gi}}
