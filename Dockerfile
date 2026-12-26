@@ -27,7 +27,7 @@ LABEL org.opencontainers.image.title="ci-check"
 LABEL org.opencontainers.image.description="Sandboxed checks for GitHub pull requests, with signed results"
 LABEL org.opencontainers.image.licenses="MIT"
 # x-release-please-start-version
-LABEL org.opencontainers.image.version="0.0.0"
+LABEL org.opencontainers.image.version="0.1.0"
 # x-release-please-end
 
 # One image holds every command; each Deployment names the one it runs.

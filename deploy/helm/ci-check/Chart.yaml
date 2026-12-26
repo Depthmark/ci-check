@@ -4,8 +4,8 @@ description: Sandboxed checks for GitHub pull requests, with signed results
 type: application
 # Both are the service's version.
 # x-release-please-start-version
-version: 0.0.0
-appVersion: "0.0.0"
+version: 0.1.0
+appVersion: "0.1.0"
 # x-release-please-end
 # Each check pod gets its own user namespace, on by default from 1.33.
 kubeVersion: ">=1.33.0-0"
