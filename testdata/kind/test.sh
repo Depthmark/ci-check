@@ -51,10 +51,10 @@ spec:
   automountServiceAccountToken: false
   securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
   containers:
-    - {name: a, image: "$agent", command: [checkd, $3], securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}}
+    - {name: a, image: check-agent:kind, command: [checkd, $3], securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}}
 YAML
 }
-check_type() { # <name> <grants>
+check_type() { # <name> <grants and more>
   cat <<YAML
 ---
 apiVersion: checks.depthmark.dev/v1alpha1
@@ -63,11 +63,11 @@ metadata: {name: $1, namespace: checks-sandbox}
 spec: {grants: $2}
 YAML
 }
-pool_spec() { # <check type> <grants> [image]
-  echo "{checkType: $1, image: \"${3:-$agent}\", runtimeClassName: runc, min: 2, max: 6, taskTimeoutSeconds: 60, grants: $2," \
+pool_spec() { # <check type> <grants>
+  echo "{checkType: $1, runtimeClassName: runc, min: 2, max: 6, taskTimeoutSeconds: 60, grants: $2," \
     "resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 64Mi}}}"
 }
-pool() { # <name> <check type> <grants> [image]
+pool() { # <name> <check type> <grants>
   cat <<YAML
 ---
 apiVersion: checks.depthmark.dev/v1alpha1
@@ -110,19 +110,9 @@ fi
 echo "== images"
 CGO_ENABLED=0 GOOS=linux go build -trimpath -o "$tmp/image/checkd" ./testdata/kind/agent
 CGO_ENABLED=0 GOOS=linux go build -trimpath -o "$tmp/image/github" ./testdata/kind/github
-docker build -q -t check-agent:kind -f testdata/kind/agent/Dockerfile "$tmp/image"
 docker build -q -t ci-check:kind .
-docker build -q -t checks-scanners:kind -f Dockerfile.scanners .
-kind load docker-image --name "$cluster" check-agent:kind ci-check:kind checks-scanners:kind
-by_digest() { # <image>: a pool names its image by digest, which kind does not load
-  local n digest
-  for n in $(kind get nodes --name "$cluster"); do
-    digest=$(docker exec "$n" ctr -n k8s.io images ls "name==docker.io/library/$1:kind" | awk 'NR==2{print $3}')
-    docker exec "$n" ctr -n k8s.io images tag "docker.io/library/$1:kind" "docker.io/library/$1@$digest" >/dev/null
-  done
-  echo "docker.io/library/$1@$digest"
-}
-agent=$(by_digest check-agent)
+docker build -q -t check-agent:kind -f testdata/kind/agent/Dockerfile "$tmp/image"
+kind load docker-image --name "$cluster" check-agent:kind ci-check:kind
 
 echo "== chart"
 for n in ci-check checks-sandbox other; do
@@ -161,7 +151,7 @@ YAML
   stand_in other checks-broker --listen=:8443
 } | kubectl apply -f -
 helm install ci-check deploy/helm/ci-check --namespace ci-check --wait --values - <<YAML
-image: {registry: "", repository: ci-check, tag: kind}
+image: {registry: "", repository: check-agent, tag: kind}
 sandbox: {networkPolicy: $flavour}
 operator: {broker: ci-check/checks-broker, metricsUrl: "http://checks-service.ci-check.svc:8080/metrics"}
 checkTypes: {offline: {grants: []}}
@@ -246,7 +236,8 @@ policies() { sandbox get "$kind" -o name | grep -c .; }
 confinement() { sandbox get deployment online -o jsonpath='{.spec.template.spec.hostUsers}/{.spec.template.spec.automountServiceAccountToken}'; }
 eventually "deleted policies come back" 2 policies
 eventually "a weakened Deployment is put back" false/false confinement
-for bad in "$(pool bad offline '[]' check-agent:latest)" "$(pool bad offline '[]' | sed 's/runtimeClassName: runc, //')" \
+unpinned='image: "check-agent:latest"'
+for bad in "$(check_type bad "[], $unpinned")" "$(check_type bad "[], tools: {a: {$unpinned}}")" "$(pool bad offline '[]' | sed 's/runtimeClassName: runc, //')" \
   "$(pool bad offline '[]' | sed 's/min: 2/min: 7/')" "$(pool bad offline '[]' | sed 's/limits: {memory: 64Mi}/limits: {cpu: 1}/')" \
   "$(pool bad offline '[]' | sed 's/checkType: offline, //')" "$(check_type bad '["GET github.com"]')" \
   "$(check_type bad '[], steps: [{name: a, cmd: [a]}]')" "$(check_type bad '[], mandatory: [{repos: ["*"]}]')" \
@@ -275,7 +266,7 @@ expect "its network is still closed" closed "$(probe checks-sandbox "$held" dial
 echo "== what a pull request gets"
 openssl genrsa -out "$tmp/key.pem" 2048 2>/dev/null
 kubectl -n ci-check create secret generic github-app --from-file=private-key.pem="$tmp/key.pem" --from-literal=webhook-secret=kind
-limits='resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 1Gi}}' own=$(by_digest ci-check)
+limits='resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 1Gi}}'
 helm install ci-check deploy/helm/ci-check --namespace ci-check --wait --values - <<YAML
 image: {registry: "", repository: ci-check, tag: kind}
 sandbox: {networkPolicy: $flavour}
@@ -288,14 +279,14 @@ checkTypes:
     inputs: {include: ['*.tf']}
     steps: [{name: critical, cmd: [hello-world]}]
 pools:
-  hello-world: {checkType: hello-world, image: "$own", runtimeClassName: runc, min: 1, max: 4, taskTimeoutSeconds: 10, $limits}
-  critical: {checkType: critical, image: "$own", runtimeClassName: runc, min: 0, max: 1, taskTimeoutSeconds: 10, $limits}
-  workflow-security: {checkType: workflow-security, image: "$(by_digest checks-scanners)", runtimeClassName: runc, min: 1, max: 4, taskTimeoutSeconds: 60, $limits}
+  hello-world: {checkType: hello-world, runtimeClassName: runc, min: 1, max: 4, taskTimeoutSeconds: 10, $limits}
+  critical: {checkType: critical, runtimeClassName: runc, min: 0, max: 1, taskTimeoutSeconds: 10, $limits}
+  workflow-security: {checkType: workflow-security, runtimeClassName: runc, min: 1, max: 4, taskTimeoutSeconds: 60, $limits}
 YAML
 kubectl -n ci-check patch deployment ci-check-checks-service --patch "
 spec: {template: {spec: {containers: [
   {name: checks-service, env: [{name: CHECKS_GITHUB_API_URL, value: 'http://127.0.0.1:8081/'}]},
-  {name: github, image: '$agent', command: [github], securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}}]}}}" >/dev/null
+  {name: github, image: 'check-agent:kind', command: [github], securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}}]}}}" >/dev/null
 kubectl -n ci-check rollout status deployment ci-check-checks-service --timeout=60s >/dev/null
 github() { kubectl -n ci-check exec deployment/ci-check-checks-service -c github -- github "$@"; }
 # What each gets, in order: the check that its custom property makes mandatory,
@@ -304,6 +295,8 @@ others() { echo "depthmark/critical success: $1; depthmark/hello-world success: 
 pass=$(others 'Nothing to check' 'success: 3 of 3 required checks passed')
 fail=$(others 'Nothing to check' 'failure: 1 of 3 required checks failed')
 four='failure: actionlint,plumber,poutine,zizmor'
+pulled() { [ "$(sandbox get sandboxpool workflow-security -o jsonpath='{.status.ready}')" = 1 ] && echo yes; }
+eventually "the official images of the scanners are pulled" yes pulled
 for head in a b c d "e fork" f 1; do
   expect "a signed pull request is taken: $head" 202 "$(github open $head)"
 done

@@ -7,7 +7,6 @@ checkTypes:
 pools:
   workflow-security-general:
     checkType: workflow-security
-    image: ghcr.io/example/workflow-scan@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     runtimeClassName: runc
     min: 2
     max: 10

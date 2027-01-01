@@ -1,8 +1,10 @@
 package operator
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,7 +30,8 @@ const (
 
 // deployment holds the warm pods of a pool. The security settings are the same
 // for every pool, so no SandboxPool can leave one out.
-func deployment(namespace string, p Pool, replicas int) manifest {
+func deployment(cfg Config, p Pool, t CheckType, replicas int) manifest {
+	namespace := cfg.Namespace
 	account, grants := sandbox.ServiceAccountOffline, strings.Join(p.Spec.Grants, ",")
 	labels := object{
 		sandbox.LabelPool: p.Metadata.Name, sandbox.LabelCheckType: p.Spec.CheckType, sandbox.LabelState: sandbox.StateWarm,
@@ -36,6 +39,21 @@ func deployment(namespace string, p Pool, replicas int) manifest {
 	if grants != "" {
 		account = sandbox.ServiceAccountOnline
 		labels[sandbox.LabelEgress] = sandbox.EgressBroker
+	}
+	volumes := []object{{
+		// The source stays in memory, and counts against the container's memory
+		// limit.
+		"name":     "work",
+		"emptyDir": object{"medium": "Memory", "sizeLimit": "512Mi"},
+	}}
+	mounts := []object{{"name": "work", "mountPath": "/work"}}
+	mount := func(name, image string) {
+		volumes = append(volumes, object{"name": "tool-" + name, "image": object{"reference": image}})
+		mounts = append(mounts, object{"name": "tool-" + name, "mountPath": path.Join(sandbox.ToolsDir, name), "readOnly": true})
+	}
+	mount(sandbox.ToolsAgent, cfg.AgentImage)
+	for _, name := range slices.Sorted(maps.Keys(t.Spec.Tools)) {
+		mount(name, t.Spec.Tools[name].Image)
 	}
 	return manifest{
 		path: fmt.Sprintf("/apis/apps/v1/namespaces/%s/deployments/%s", namespace, p.Metadata.Name),
@@ -77,13 +95,17 @@ func deployment(namespace string, p Pool, replicas int) manifest {
 						"enableServiceLinks":            false,
 						"terminationGracePeriodSeconds": 1,
 						"securityContext": object{
-							"runAsNonRoot":   true,
+							"runAsNonRoot": true,
+							// Some official images name root, or a user that
+							// Kubernetes cannot tell from it.
+							"runAsUser":      65532,
+							"runAsGroup":     65532,
 							"seccompProfile": object{"type": "RuntimeDefault"},
 						},
 						"containers": []object{{
 							"name":    "check",
-							"image":   p.Spec.Image,
-							"command": []string{"checkd", fmt.Sprintf("--listen=:%d", sandbox.AgentPort), "--once"},
+							"image":   cmp.Or(t.Spec.Image, cfg.AgentImage),
+							"command": []string{path.Join(sandbox.ToolsDir, sandbox.ToolsAgent, "checkd"), fmt.Sprintf("--listen=:%d", sandbox.AgentPort), "--once"},
 							"ports":   []object{{"containerPort": sandbox.AgentPort, "protocol": "TCP"}},
 							"readinessProbe": object{
 								"tcpSocket": object{"port": sandbox.AgentPort}, "periodSeconds": 1,
@@ -94,14 +116,9 @@ func deployment(namespace string, p Pool, replicas int) manifest {
 								"readOnlyRootFilesystem":   true,
 								"capabilities":             object{"drop": []string{"ALL"}},
 							},
-							"volumeMounts": []object{{"name": "work", "mountPath": "/work"}},
+							"volumeMounts": mounts,
 						}},
-						"volumes": []object{{
-							// The source stays in memory, and counts against the
-							// container's memory limit.
-							"name":     "work",
-							"emptyDir": object{"medium": "Memory", "sizeLimit": "512Mi"},
-						}},
+						"volumes": volumes,
 					},
 				},
 			},

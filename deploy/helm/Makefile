@@ -16,6 +16,7 @@ lint:
 # render.
 template:
 	@set -e; for f in $(CHART)/ci/*.yaml; do echo "== render $$f"; helm template ci-check ./$(CHART) -f "$$f" > /dev/null; done
+	@echo "== refuse Kubernetes 1.34"; ! helm template ci-check ./$(CHART) -f $(CHART)/ci/checks-values.yaml --kube-version 1.34.99 > /dev/null 2>&1
 
 unittest:
 	helm unittest $(CHART)

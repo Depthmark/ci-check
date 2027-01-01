@@ -11,10 +11,8 @@ import (
 func TestLicenses(t *testing.T) {
 	for name, tc := range map[string]struct{ file, text, want string }{
 		"open source":            {"LICENSE", "MIT License", ""},
-		"only named":             {"Cargo.toml", "license = \"MIT\"", ""},
 		"none":                   {"README.md", "MIT License", "tool comes with no licence"},
 		"limits a service":       {"LICENSE.md", "Elastic License 2.0", "limit offering it as a service"},
-		"named, and limits one":  {"Cargo.toml", "license = \"BUSL-1.1\"", "limit offering it as a service"},
 		"the GPL names the AGPL": {"COPYING", "13. Use with the GNU Affero General Public License.", ""},
 	} {
 		t.Run(name, func(t *testing.T) {

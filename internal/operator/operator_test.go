@@ -101,7 +101,7 @@ func at(v any, path ...any) any {
 }
 
 var testConfig = Config{
-	Namespace: "sandbox", NetworkPolicy: networkPolicyKubernetes,
+	Namespace: "sandbox", NetworkPolicy: networkPolicyKubernetes, AgentImage: "ci-check:1",
 	Service: Peer{"ci-check", "checks-service"}, Broker: Peer{"ci-check", "checks-broker"},
 }
 
@@ -110,7 +110,7 @@ func checkType(name, grants string) string {
 }
 
 func pool(name, grants string) string {
-	return fmt.Sprintf(`{"metadata":{"name":%q,"uid":"u-%s"},"spec":{"checkType":"scan","image":"i@sha256:0","runtimeClassName":"runc","min":2,"max":6,"taskTimeoutSeconds":60,"resources":{"limits":{"memory":"1Gi"}},"grants":[%s]}}`, name, name, grants)
+	return fmt.Sprintf(`{"metadata":{"name":%q,"uid":"u-%s"},"spec":{"checkType":"scan","runtimeClassName":"runc","min":2,"max":6,"taskTimeoutSeconds":60,"resources":{"limits":{"memory":"1Gi"}},"grants":[%s]}}`, name, name, grants)
 }
 
 func claimedPod(name, pool, claimedAt string) string {
@@ -165,6 +165,7 @@ func TestPass_EveryPodIsConfined(t *testing.T) {
 			"seccomp":               {at(tmpl, "spec", "securityContext", "seccompProfile", "type"), "RuntimeDefault"},
 			"privilege escalation":  {at(container, "securityContext", "allowPrivilegeEscalation"), false},
 			"read-only root":        {at(container, "securityContext", "readOnlyRootFilesystem"), true},
+			"user":                  {at(tmpl, "spec", "securityContext", "runAsUser"), 65532.0},
 			"dropped capabilities":  {at(container, "securityContext", "capabilities", "drop", 0), "ALL"},
 			"memory limit":          {at(container, "resources", "limits", "memory"), "1Gi"},
 			"work kept in memory":   {at(tmpl, "spec", "volumes", 0, "emptyDir", "medium"), "Memory"},
@@ -179,6 +180,48 @@ func TestPass_EveryPodIsConfined(t *testing.T) {
 	}
 }
 
+func TestPass_ACheckTypeNamesTheImages(t *testing.T) {
+	type mount struct{ image, path string }
+	c := &cluster{
+		types: []string{
+			checkType("scan", ""),
+			`{"metadata":{"name":"tools"},"spec":{"image":"root@sha256:0","tools":{"b":{"image":"b@sha256:1"},"a":{"image":"a@sha256:2"}}}}`,
+		},
+		pools: []string{pool("plain", ""), strings.Replace(pool("tools", ""), `"scan"`, `"tools"`, 1)},
+	}
+	if err := c.operator(t, testConfig).pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	agent := mount{"ci-check:1", "/tools/ci-check"}
+	for name, want := range map[string]struct {
+		root  string
+		tools []mount
+	}{
+		"plain": {"ci-check:1", []mount{agent}},
+		"tools": {"root@sha256:0", []mount{agent, {"a@sha256:2", "/tools/a"}, {"b@sha256:1", "/tools/b"}}},
+	} {
+		spec := at(c.bodies["sandbox/deployments/"+name], "spec", "template", "spec")
+		container := at(spec, "containers", 0)
+		if got := at(container, "image"); got != want.root {
+			t.Errorf("%s: runs %v, want %s", name, got, want.root)
+		}
+		if got := at(container, "command", 0); got != "/tools/ci-check/checkd" {
+			t.Errorf("%s: starts %v", name, got)
+		}
+		var got []mount
+		for i := 1; at(spec, "volumes", i) != nil; i++ { // the first is /work
+			volume, mounted := at(spec, "volumes", i), at(container, "volumeMounts", i)
+			if at(volume, "name") != at(mounted, "name") || at(mounted, "readOnly") != true {
+				t.Errorf("%s: volume %v is mounted as %v", name, volume, mounted)
+			}
+			got = append(got, mount{at(volume, "image", "reference").(string), at(mounted, "mountPath").(string)})
+		}
+		if !slices.Equal(got, want.tools) {
+			t.Errorf("%s: finds %v, want %v", name, got, want.tools)
+		}
+	}
+}
+
 func TestPass_ACheckTypeSetsTheDefaultGrants(t *testing.T) {
 	of := func(checkType, pool string) string { return strings.Replace(pool, `"scan"`, `"`+checkType+`"`, 1) }
 	c := &cluster{
@@ -186,7 +229,7 @@ func TestPass_ACheckTypeSetsTheDefaultGrants(t *testing.T) {
 		pools: []string{
 			of("online", pool("general", "")), of("online", pool("canary", `"osv","github-git"`)),
 			of("offline", pool("closed", "")), of("offline", pool("alone", `"osv"`)), of("onlin", pool("typo", "")),
-			of("onlin", pool("stuck", "")),
+			of("offline", pool("stuck", "")),
 		},
 		pods: []string{`{"metadata":{"name":"stuck-1","labels":{"checks.depthmark.dev/pool":"stuck","checks.depthmark.dev/state":"warm"}},
 			"status":{"conditions":[{"type":"PodScheduled","status":"False","reason":"Unschedulable","message":"no node"}]}}`},
@@ -212,9 +255,12 @@ func TestPass_ACheckTypeSetsTheDefaultGrants(t *testing.T) {
 		"canary":  {"osv,github-git,advisories", ""}, // its own first, and each one once
 		"closed":  {"", ""},
 		"alone":   {"osv", ""},
-		"typo":    {"", "no CheckType is named onlin, so this pool has no default grants"},
 		"stuck":   {"", "stuck-1: Unschedulable: no node"},
 	})
+	// Without its type, nobody knows what its pods run.
+	if got := at(c.bodies["sandbox/sandboxpools/typo/status"], "status", "message"); got != "no CheckType is named onlin" || c.bodies["sandbox/deployments/typo"] != nil {
+		t.Errorf("a pool without its type got message %q and Deployment %v", got, c.bodies["sandbox/deployments/typo"])
+	}
 	c.types[0] = checkType("online", "")
 	pass("without the default", map[string][2]string{"general": {"", ""}, "canary": {"osv,github-git", ""}})
 
@@ -408,6 +454,7 @@ func TestConfigFromEnv(t *testing.T) {
 		"POOL_OPERATOR_NAMESPACE": "checks-sandbox", "POOL_OPERATOR_SERVICE": "ci-check/checks-service",
 		"POOL_OPERATOR_BROKER": "ci-check/checks-broker", "POOL_OPERATOR_NETWORK_POLICY": "cilium",
 		"POOL_OPERATOR_METRICS_URL": "http://checks-service.ci-check.svc:8080/metrics",
+		"POOL_OPERATOR_AGENT_IMAGE": "ghcr.io/depthmark/ci-check:1.2.3",
 	}
 	load := func(change map[string]string) (Config, error) {
 		return ConfigFromEnv(func(k string) string {
@@ -428,6 +475,7 @@ func TestConfigFromEnv(t *testing.T) {
 		t.Errorf("the broker and the metrics are optional: %v", err)
 	}
 	for name, values := range map[string][]string{
+		"POOL_OPERATOR_AGENT_IMAGE":    {""},
 		"POOL_OPERATOR_NAMESPACE":      {"", "Checks", "../x"},
 		"POOL_OPERATOR_SERVICE":        {"", "checks-service", "a/b/c", "/x", "checks-sandbox/x"},
 		"POOL_OPERATOR_BROKER":         {"checks-broker", "a/", "checks-sandbox/x"},

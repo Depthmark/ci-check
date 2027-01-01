@@ -4,7 +4,11 @@ Deploys [ci-check](https://github.com/Depthmark/ci-check): the checks service, w
 
 ## Install
 
-Needs Kubernetes 1.33 or later, and nodes that allow user namespaces: Talos does not until `user.max_user_namespaces` is set.
+It needs:
+
+- **Kubernetes 1.35 or later**, with containerd 2.1 or CRI-O 1.33 or later, because check pods mount the images of their scanners. Helm refuses an older Kubernetes.
+- **Nodes that allow user namespaces.** Talos does not until `user.max_user_namespaces` is set.
+- **A way to `ghcr.io` and Docker Hub** from the nodes, or [a mirror](#update-the-scanners).
 
 1. Create a GitHub App with Checks (write), Contents (read) and Pull requests (read), and the events `Pull request` and `Check run`.
 2. Create both namespaces, that of the check pods for them alone, and the App's Secret:
@@ -14,14 +18,43 @@ Needs Kubernetes 1.33 or later, and nodes that allow user namespaces: Talos does
    kubectl create namespace ci-check
    kubectl -n ci-check create secret generic ci-check-app --from-file=private-key.pem --from-file=webhook-secret
    ```
-3. Write `values.yaml` from [this example](ci/checks-values.yaml), with your App and the digest of each image. Each check type needs a pool: remove one you do not want with `null`. `runtimeClassName` has no default: it is the isolation you choose.
-4. Run `helm install ci-check oci://ghcr.io/depthmark/charts/ci-check -n ci-check -f values.yaml`.
-5. Publish `/webhook` of the Service `ci-check-checks-service`, and nothing else of it, as the App's webhook URL. Then open a pull request.
-6. In the ruleset of each repository, require `depthmark/required-checks` alone, with your App as its source. It passes when every check that the pull request needs does, and its summary says who requires each.
+3. Choose how check pods are isolated. `kubectl get runtimeclass` lists what the cluster has, and there is no default. `runc` shares the node's kernel: keep it for a lab, and use a VM runtime such as Kata where outsiders can open a pull request. For `runc`:
+   ```bash
+   kubectl create -f - <<< '{"apiVersion": "node.k8s.io/v1", "kind": "RuntimeClass", "metadata": {"name": "runc"}, "handler": "runc"}'
+   ```
+4. Write `values.yaml` from [this example](https://github.com/Depthmark/ci-check/blob/main/deploy/helm/ci-check/ci/workflow-security-values.yaml), with your App and your runtime class. It runs `workflow-security` alone. Each check type needs a pool: remove one you do not want with `null`.
+5. Run `helm install ci-check oci://ghcr.io/depthmark/charts/ci-check --version <version> -n ci-check -f values.yaml`.
+6. Publish `/webhook` of the Service `ci-check-checks-service`, and nothing else of it, as the App's webhook URL.
+
+## Roll out workflow-security
+
+It runs on every repository that the App is installed on, and blocks nothing until a ruleset requires it.
+
+1. Install the App on one repository, and open a pull request that changes a workflow. `depthmark/review-baseline` shows what each scanner found.
+2. Fix the findings, or hide one in the scanner's own file, such as `zizmor.yml` or `.poutine.yml`.
+3. In the repository's ruleset, require `depthmark/required-checks` alone, with your App as its source. It passes when every check that the pull request needs does, and its summary says who requires each.
+4. Install the App on the next repositories, and do the same.
+
+To go back, remove the rule: pull requests merge again at once, whatever the App says.
+
+## Update the scanners
+
+The chart pins each scanner by digest, so an upgrade of the chart can bring new versions. They can find more, and so block pull requests that passed.
+
+1. Read the release notes, and upgrade a test installation before the one that blocks merges.
+2. To keep or take back one version, or to pull from a registry that asks the nodes for no password, name the image in your values:
+   ```yaml
+   checkTypes:
+     workflow-security:
+       image: registry.example.com/zizmor:1.33.1@sha256:...   # zizmor
+       tools:
+         poutine: {image: 'registry.example.com/poutine:1.1.7@sha256:...'}
+   ```
+3. Remove it once the chart has the version you want: until then it hides every update.
 
 ## Define a check
 
-Add a check type, and a pool whose image has `checkd` and its programs on the PATH and runs as non-root:
+Add a check type, with the images of its programs by digest, and a pool:
 
 ```yaml
 checkTypes:
@@ -31,11 +64,14 @@ checkTypes:
     mandatory:                      # who cannot do without it: one rule that fits is enough
       - repos: [infra-*]
       - customProperties: {repo-type: [application, library]}
+    image: example/yamllint:1.0@sha256:...   # the root of its pods, without it that of ci-check
+    tools: {}                       # more images, each in a folder: /tools/<name>
     inputs: {include: ['*.yml']}    # what it is about: a commit without any of these has nothing to check
     steps:
       - {name: yamllint, cmd: [yamllint, .]}
 ```
 
+- **An image** is the one its authors publish: ci-check adds what it needs. It runs as user 65532, on a read-only root.
 - **A step passes** when it exits with 0, and the check run shows its output. With `format: sarif`, each finding goes on its line, `blocking` is the lowest level that fails the check, and `docs` is where links to the rules may go.
 - **A step that breaks**, runs out of time or writes no report fails the check: nothing passes because a program could not run.
 - **`inputs.ignoreFiles`** are the files that hide findings. A fork gets those of the default branch.

@@ -52,3 +52,10 @@ const (
 	AgentPort  = 7443
 	BrokerPort = 8443
 )
+
+// ToolsDir is where a check pod finds the images of its check type, each in a
+// folder of its name, and that of ci-check in the one called ToolsAgent.
+const (
+	ToolsDir   = "/tools"
+	ToolsAgent = "ci-check"
+)

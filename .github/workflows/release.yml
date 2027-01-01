@@ -35,27 +35,10 @@ jobs:
       attestations: write      # Required by the called workflow even when attest is false
       artifact-metadata: write # Required by the called workflow even when attest is false
 
-  scanners:
-    name: Scanner image
-    needs: [ci]
-    uses: Depthmark/reusable-workflows/.github/workflows/docker-build-push.yml@e984b65aef592c1412f9bb9cd326193863c14786 # v1.4.3
-    with:
-      tag_name: ${{ github.ref_name }}
-      image-name: depthmark/checks-scanners
-      dockerfile: Dockerfile.scanners
-      sign: true
-      attest: false
-    permissions:
-      contents: read
-      packages: write          # Push the image to GHCR
-      id-token: write          # Keyless Cosign signing identity
-      attestations: write      # Required by the called workflow even when attest is false
-      artifact-metadata: write # Required by the called workflow even when attest is false
-
-  # After the images: its appVersion names one, and its checks run the other.
+  # After the image, which the chart's appVersion names.
   helm:
     name: Helm
-    needs: [docker, scanners]
+    needs: [docker]
     uses: Depthmark/reusable-workflows/.github/workflows/helm-package-push.yml@e984b65aef592c1412f9bb9cd326193863c14786 # v1.4.3
     with:
       tag_name: ${{ github.ref_name }}

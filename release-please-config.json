@@ -12,7 +12,6 @@
       "bump-patch-for-minor-pre-major": true,
       "extra-files": [
         "Dockerfile",
-        "Dockerfile.scanners",
         {
           "type": "generic",
           "path": "deploy/helm/ci-check/Chart.yaml"

@@ -22,13 +22,12 @@ tests:
     asserts:
       - hasDocuments: {count: 7}
       - equal: {path: metadata.namespace, value: sandbox}
-      - equal: {path: spec, value: {grants: [github-read, advisories]}}
+      - equal: {path: spec, value: {grants: [github-read, advisories], image: "ghcr.io/example/workflow-scan@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", tools: {git: {image: "ghcr.io/example/git@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}}}
         documentSelector: {path: metadata.name, value: workflow-security-online}
       - equal:
           path: spec
           value:
             checkType: workflow-security-online
-            image: ghcr.io/example/workflow-scan@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
             runtimeClassName: kata
             hostUsers: true
             min: 1

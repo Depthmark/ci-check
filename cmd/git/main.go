@@ -1,4 +1,4 @@
-// Command git stands in for git in the scanner image. plumber asks git which
+// Command git stands in for git in a check pod. plumber asks git which
 // repository it reads, and a check pod holds files and no repository. It
 // answers the two questions plumber cannot do without and fails any other,
 // which plumber takes as "unknown".

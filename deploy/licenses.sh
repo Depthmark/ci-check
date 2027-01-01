@@ -15,9 +15,6 @@ take() { # <name> <folder>
 		exit 1
 	fi
 	files=$(cd "$2" && find . -type f \( -iname 'licen[cs]e*' -o -iname 'copying*' -o -iname 'notice*' -o -iname 'unlicense*' \) ! -name '*.go' ! -name '*.rs')
-	if [ -z "$files" ] && grep -qs '^license = ' "$2/Cargo.toml"; then
-		files=Cargo.toml # its authors publish no text, only the name
-	fi
 	if [ -z "$files" ]; then
 		echo "$1 comes with no licence" >&2
 		exit 1
@@ -43,7 +40,7 @@ for from in "$@"; do
 done
 
 # By title: the text of the GPL and of the MPL names other licences.
-if grep -rE 'Business Source License|Commons Clause|Elastic License|ELASTIC LICENSE|Functional Source License|GNU AFFERO GENERAL PUBLIC LICENSE|PolyForm|Server Side Public License|^license = .*(AGPL|BUSL|Elastic|SSPL)' "$out" >&2; then
+if grep -rE 'Business Source License|Commons Clause|Elastic License|ELASTIC LICENSE|Functional Source License|GNU AFFERO GENERAL PUBLIC LICENSE|PolyForm|Server Side Public License' "$out" >&2; then
 	echo "the licences above limit offering it as a service" >&2
 	exit 1
 fi

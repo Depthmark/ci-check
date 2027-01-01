@@ -37,11 +37,14 @@ tests:
     documentSelector: {path: kind, value: Deployment}
     release:
       namespace: checks
+    chart:
+      appVersion: 0.0.0
     asserts:
       - equal:
           path: spec.template.spec.containers[0].env
           value:
             - {name: POOL_OPERATOR_NAMESPACE, value: checks-sandbox}
+            - {name: POOL_OPERATOR_AGENT_IMAGE, value: "ghcr.io/depthmark/ci-check:0.0.0"}
             - {name: POOL_OPERATOR_SERVICE, value: checks/checks-service}
             - {name: POOL_OPERATOR_NETWORK_POLICY, value: cilium}
 

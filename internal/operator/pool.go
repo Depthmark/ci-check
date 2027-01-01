@@ -14,20 +14,27 @@ const (
 	poolKind = "SandboxPool"
 )
 
-// CheckType is one type of check, with the default egress of all its jobs,
-// whichever pool runs them.
+// CheckType is one type of check: the images its jobs run from and their default
+// egress, whichever pool runs them. The API server has already checked that each
+// image is pinned by digest.
 type CheckType struct {
 	Metadata struct {
 		Name string `json:"name"`
 	} `json:"metadata"`
 	Spec struct {
+		// Image is the root of the pods, or empty for that of ci-check.
+		Image string `json:"image"`
+		// Tools are images that the pods find under sandbox.ToolsDir, by name.
+		Tools map[string]struct {
+			Image string `json:"image"`
+		} `json:"tools"`
 		Grants []string `json:"grants"`
 	} `json:"spec"`
 }
 
 // Pool is a SandboxPool. The API server has already checked it against the
-// schema in the chart's crds/crds.yaml: the image is pinned by digest, a runtime
-// class is named, and min is at most max.
+// schema in the chart's crds/crds.yaml: a runtime class is named, and min is at
+// most max.
 type Pool struct {
 	Metadata struct {
 		Name string `json:"name"`
@@ -42,7 +49,6 @@ type Pool struct {
 type PoolSpec struct {
 	// CheckType names the type of check the pods run.
 	CheckType        string `json:"checkType"`
-	Image            string `json:"image"`
 	RuntimeClassName string `json:"runtimeClassName"`
 
 	// HostUsers runs the pods without a user namespace. Only a runtime class

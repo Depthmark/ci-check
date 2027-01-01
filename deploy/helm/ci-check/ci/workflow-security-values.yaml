@@ -1,0 +1,16 @@
+# The first check to roll out, alone: GitHub Actions workflows, with no network.
+github:
+  appId: 6386524 # your App
+  existingSecret: ci-check-app
+sandbox:
+  networkPolicy: cilium # or kubernetes, the kind that the cluster enforces
+checkTypes:
+  hello-world: null
+pools:
+  workflow-security:
+    checkType: workflow-security
+    runtimeClassName: runc # a RuntimeClass of the cluster
+    min: 2
+    max: 4
+    taskTimeoutSeconds: 120
+    resources: {requests: {cpu: 250m, memory: 512Mi}, limits: {memory: 1Gi}}

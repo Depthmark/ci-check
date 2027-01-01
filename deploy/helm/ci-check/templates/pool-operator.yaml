@@ -88,6 +88,7 @@ spec:
           command: [/pool-operator]
           env:
             - {name: POOL_OPERATOR_NAMESPACE, value: {{ .Values.sandbox.namespace | quote }}}
+            - {name: POOL_OPERATOR_AGENT_IMAGE, value: {{ include "ci-check.image" . | quote }}}
             - {name: POOL_OPERATOR_SERVICE, value: {{ printf "%s/checks-service" .Release.Namespace | quote }}}
             - {name: POOL_OPERATOR_NETWORK_POLICY, value: {{ .Values.sandbox.networkPolicy | quote }}}
             {{- with .Values.operator.broker }}

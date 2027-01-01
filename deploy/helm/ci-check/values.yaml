@@ -42,7 +42,7 @@ tracing:
 # @default -- `hello-world` and `workflow-security`, in [values.yaml](values.yaml)
 checkTypes:
   # The smallest check there is: it prints one line. It is for the repositories
-  # that ask for it. Its image is ci-check's own.
+  # that ask for it. Its program is in ci-check's own image.
   hello-world:
     grants: []
     reportsIn: depthmark/hello-world
@@ -50,9 +50,23 @@ checkTypes:
       - {name: hello-world, cmd: [hello-world]}
 
   # GitHub Actions workflows, read by four scanners that need no network. No
-  # repository can do without it. Its image is checks-scanners.
+  # repository can do without it. Each comes from the image that its authors
+  # publish. Dependabot bumps them, and reads only an `image` on its own line.
   workflow-security:
     grants: []
+    # The root of the pods, because zizmor needs the glibc that is in it.
+    image: ghcr.io/zizmorcore/zizmor:1.33.1@sha256:ecd3ffe6158de1322e05a044ed43749bee12b1dccb7e1a7859bc6ac4b2a1c516
+    tools:
+      actionlint:
+        image: rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+      poutine:
+        image: ghcr.io/boostsecurityio/poutine:1.1.7@sha256:14eeef60f4af81a0216c06814904d22ab559ab43634b9fd1c31d922987e05fba
+      plumber:
+        image: getplumber/plumber:0.7.40@sha256:9b6839df741c6645f3efcaa0360fc37d3fe698218b58ca5bcbd577dee92f10a1
+      # The version of the ubuntu-24.04 runner, so the findings are those of a
+      # workflow run there.
+      shellcheck:
+        image: koalaman/shellcheck:v0.9.0@sha256:f35e8987b02760d4e76fc99a68ad5c42cc10bb32f3dd2143a3cf92f1e5446a45
     reportsIn: depthmark/review-baseline
     mandatory: [{repos: ['*']}]
     inputs:
@@ -64,7 +78,8 @@ checkTypes:
       - name: actionlint
         when: [.github/workflows/]
         cmd:
-          - actionlint
+          - /tools/actionlint/usr/local/bin/actionlint
+          - -shellcheck=/tools/shellcheck/bin/shellcheck
           - -format
           - >-
             {"runs":[{"tool":{"driver":{"version":{{json getVersion}}}},"results":[{{range $i, $e := .}}{{if $i}},{{end}}
@@ -81,16 +96,17 @@ checkTypes:
       # Any finding blocks. The rule left out flags every action that is not from
       # a verified creator; plumber has a list of trusted ones instead.
       - name: poutine
-        cmd: [poutine, analyze_local, ., --quiet, --format, sarif, --fail-on-violation, --skip, github_action_from_unverified_creator_used]
+        cmd: [/tools/poutine/ko-app/poutine, analyze_local, ., --quiet, --format, sarif, --fail-on-violation, --skip, github_action_from_unverified_creator_used]
         format: sarif
         findingsExitCode: 10
         docs: https://boostsecurityio.github.io/poutine/rules/
       # Any finding blocks, which is its own default too: without a token it cannot
       # tell what a workflow may do, and rates even a script injection as a note.
-      # The two controls left out read the settings of the repository.
+      # The two controls left out read the settings of the repository. It asks git
+      # which repository it reads, and the git of ci-check answers.
       - name: plumber
-        cmd: [plumber, analyze, --provider, github, --print=false, --skip-controls, 'branchMustBeProtected,tagMustBeProtected', --sarif, /dev/stdout]
-        env: {PLUMBER_DISABLE_GITHUB_API: '1', PLUMBER_NO_UPDATE_CHECK: '1'}
+        cmd: [/tools/plumber/plumber, analyze, --provider, github, --print=false, --skip-controls, 'branchMustBeProtected,tagMustBeProtected', --sarif, /dev/stdout]
+        env: {PATH: /tools/ci-check, PLUMBER_DISABLE_GITHUB_API: '1', PLUMBER_NO_UPDATE_CHECK: '1'}
         format: sarif
         findingsExitCode: 1
         docs: https://getplumber.io/docs/cli/issues/

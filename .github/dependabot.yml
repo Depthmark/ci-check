@@ -20,17 +20,29 @@ updates:
     rebase-strategy: auto
 
   - package-ecosystem: docker
-    directory: /
+    directories:
+      - /
+      - /deploy/helm/ci-check # the scanners, in values.yaml
     schedule:
       interval: weekly
       day: monday
       time: "03:00"
+    # release-please releases "deps" and not "build", and both of these ship.
+    commit-message:
+      prefix: deps
     groups:
+      # Apart from the others: a new version can block pull requests.
+      scanners:
+        patterns:
+          - "*actionlint"
+          - "*plumber"
+          - "*poutine"
+          - "*zizmor"
       docker-dependencies:
         patterns:
           - "*"
     ignore:
-      # The version of the ubuntu-24.04 runner, see Dockerfile.scanners.
+      # The version of the ubuntu-24.04 runner, see the chart's values.yaml.
       - dependency-name: koalaman/shellcheck
     open-pull-requests-limit: 5
     rebase-strategy: auto

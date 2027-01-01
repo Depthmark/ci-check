@@ -7,7 +7,6 @@ sandbox:
 pools:
   hello-world:
     checkType: hello-world
-    image: ghcr.io/depthmark/ci-check@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     runtimeClassName: runc # a RuntimeClass of the cluster
     min: 1
     max: 4
@@ -15,7 +14,6 @@ pools:
     resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 64Mi}}
   workflow-security:
     checkType: workflow-security
-    image: ghcr.io/depthmark/checks-scanners@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
     runtimeClassName: runc
     min: 2
     max: 10
