@@ -242,9 +242,12 @@ for bad in "$(check_type bad "[], $unpinned")" "$(check_type bad "[], tools: {a:
   "$(pool bad offline '[]' | sed 's/checkType: offline, //')" "$(check_type bad '["GET github.com"]')" \
   "$(check_type bad '[], steps: [{name: a, cmd: [a]}]')" "$(check_type bad '[], mandatory: [{repos: ["*"]}]')" \
   "$(check_type bad '[], reportsIn: a, steps: [{name: a, cmd: [a]}], mandatory: [{}]')" \
-  "$(check_type bad '[], reportsIn: a, steps: [{name: a, cmd: [a], when: [b]}]')"; do
+  "$(check_type bad '[], reportsIn: a, steps: [{name: a, cmd: [a], when: [b]}]')" \
+  "$(check_type bad '[], reportsIn: a, steps: [{name: a, cmd: [a], blocking: never}]')"; do
   expect "an unsafe pool or check type is refused" refused "$(kubectl apply --dry-run=server -f - <<<"$bad" >/dev/null 2>&1 && echo accepted || echo refused)"
 done
+expect "a check type that only reports is not" accepted \
+  "$(check_type good '[], reportsIn: a, steps: [{name: a, cmd: [a], format: sarif, blocking: never}]' | kubectl apply --dry-run=server -f - >/dev/null 2>&1 && echo accepted || echo refused)"
 pool stuck offline '[]' | sed 's/runtimeClassName: runc/runtimeClassName: absent/' | kubectl apply -f - >/dev/null
 why() { sandbox get sandboxpool stuck -o jsonpath='{.status.message}' | grep -o 'RuntimeClass "absent" not found'; }
 eventually "a pool that cannot start says why" 'RuntimeClass "absent" not found' why

@@ -10,7 +10,7 @@ metadata:
     {{- include "ci-check.service.selectorLabels" . | nindent 4 }}
 ---
 # Its whole access: the sandbox's namespace, to claim a check pod, read the
-# fingerprint in its log and delete it. It cannot create a pod, run a command in
+# certificate in its log and delete it. It cannot create a pod, run a command in
 # one, or read a secret.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role

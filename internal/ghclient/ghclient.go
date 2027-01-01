@@ -20,11 +20,10 @@ import (
 )
 
 const (
-	// Of a commit, checkd takes 20,000 files at most.
-	maxPaths = 20_000
-
 	// maxReadFiles and maxReadBytes bound those whose content is read. They
-	// are configuration files: more of them is an attack or a mistake.
+	// are configuration files: more of them is an attack or a mistake. The
+	// paths of a whole repository are not bounded: GitHub cuts a tree that is
+	// too large, and that is the only limit that applies to them.
 	maxReadFiles = 500
 	maxReadBytes = 5 << 20
 
@@ -160,8 +159,10 @@ func (c *Client) Files(ctx context.Context, h Head, in check.Inputs) (map[string
 			}
 			continue
 		}
+		// A fork's ignore file is not read, unless the check includes it: a
+		// workflow may share its name, and it must be scanned.
 		ignore := ignoring(e.GetPath())
-		if ignore && h.Fork {
+		if ignore && h.Fork && !included(e.GetPath()) {
 			continue
 		}
 		files[e.GetPath()] = nil
@@ -176,7 +177,7 @@ func (c *Client) Files(ctx context.Context, h Head, in check.Inputs) (map[string
 			return nil, fmt.Errorf("listing the files of the default branch: %w", err)
 		}
 		for _, e := range entries {
-			if regular(e) && ignoring(e.GetPath()) {
+			if regular(e) && ignoring(e.GetPath()) && !included(e.GetPath()) {
 				blobs[e.GetPath()] = e
 			}
 		}
@@ -185,8 +186,8 @@ func (c *Client) Files(ctx context.Context, h Head, in check.Inputs) (map[string
 	for _, e := range blobs {
 		size += e.GetSize()
 	}
-	if len(files) > maxPaths || len(blobs) > maxReadFiles || size > maxReadBytes {
-		return nil, fmt.Errorf("too large: %d files, %d of them to read, of %d bytes", len(files), len(blobs), size)
+	if len(blobs) > maxReadFiles || size > maxReadBytes {
+		return nil, fmt.Errorf("too large: %d files to read, of %d bytes", len(blobs), size)
 	}
 	// shortcut: one request after the other, ask for them together when a repository has hundreds
 	for path, e := range blobs {

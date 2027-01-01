@@ -35,6 +35,7 @@ func deployment(cfg Config, p Pool, t CheckType, replicas int) manifest {
 	account, grants := sandbox.ServiceAccountOffline, strings.Join(p.Spec.Grants, ",")
 	labels := object{
 		sandbox.LabelPool: p.Metadata.Name, sandbox.LabelCheckType: p.Spec.CheckType, sandbox.LabelState: sandbox.StateWarm,
+		sandbox.LabelGeneration: strconv.FormatInt(t.Metadata.Generation, 10),
 	}
 	if grants != "" {
 		account = sandbox.ServiceAccountOnline
@@ -88,9 +89,12 @@ func deployment(cfg Config, p Pool, t CheckType, replicas int) manifest {
 						},
 					},
 					"spec": object{
-						"runtimeClassName":              p.Spec.RuntimeClassName,
-						"hostUsers":                     p.Spec.HostUsers,
-						"serviceAccountName":            account,
+						"runtimeClassName":   p.Spec.RuntimeClassName,
+						"hostUsers":          p.Spec.HostUsers,
+						"serviceAccountName": account,
+						// The kubelet pulls the tools with these too: the image of ci-check may be
+						// in a private registry.
+						"imagePullSecrets":              pullSecrets(cfg),
 						"automountServiceAccountToken":  false,
 						"enableServiceLinks":            false,
 						"terminationGracePeriodSeconds": 1,
@@ -124,6 +128,16 @@ func deployment(cfg Config, p Pool, t CheckType, replicas int) manifest {
 			},
 		},
 	}
+}
+
+// pullSecrets names the secrets that the pods pull their images with, as the
+// chart's imagePullSecrets do for ci-check.
+func pullSecrets(cfg Config) []object {
+	secrets := []object{}
+	for _, name := range cfg.PullSecrets {
+		secrets = append(secrets, object{"name": name})
+	}
+	return secrets
 }
 
 // policies close the namespace for every pod in it, then open the broker to

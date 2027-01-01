@@ -77,7 +77,7 @@ func (e *endpoint) refuse(w http.ResponseWriter, r *http.Request, status int, er
 
 // job reads what a pull request or a request to run again asks for.
 func (e *endpoint) job(d ghwebhook.Delivery) (pipeline.Job, error) {
-	if d.Event != "pull_request" && d.Event != "check_run" {
+	if d.Event != "pull_request" && d.Event != "check_run" && d.Event != "check_suite" {
 		return pipeline.Job{}, errIgnored
 	}
 	event, err := github.ParseWebHook(d.Event, d.Payload)
@@ -92,6 +92,11 @@ func (e *endpoint) job(d ghwebhook.Delivery) (pipeline.Job, error) {
 		pr := event.GetPullRequest()
 		switch event.GetAction() {
 		case "opened", "synchronize", "reopened":
+		case "edited":
+			// Only a change of base asks for a check, and only one onto the default branch.
+			if event.GetChanges().GetBase() == nil {
+				return j, errIgnored
+			}
 		default:
 			return j, errIgnored
 		}
@@ -113,6 +118,20 @@ func (e *endpoint) job(d ghwebhook.Delivery) (pipeline.Job, error) {
 		}
 		j.InstallationID = event.GetInstallation().GetID()
 		j.Again, j.SHA, j.Updated = true, run.GetHeadSHA(), time.Now()
+	case *github.CheckSuiteEvent:
+		repo = event.GetRepo()
+		suite := event.GetCheckSuite()
+		if event.GetAction() != "rerequested" || suite.GetApp().GetID() != e.appID || len(suite.PullRequests) != 1 {
+			return j, errIgnored
+		}
+		pr := suite.PullRequests[0]
+		if pr.GetBase().GetRef() != repo.GetDefaultBranch() {
+			return j, errIgnored
+		}
+		j.InstallationID = event.GetInstallation().GetID()
+		j.Number, j.SHA, j.Again, j.Updated = pr.GetNumber(), suite.GetHeadSHA(), true, time.Now()
+		// Without its head repository, a pull request counts as a fork: its ignore files do not.
+		j.Fork = pr.GetHead().GetRepo().GetID() != repo.GetID()
 	}
 	j.Owner, j.Repo, j.DefaultBranch = repo.GetOwner().GetLogin(), repo.GetName(), repo.GetDefaultBranch()
 	j.Properties, j.WebURL = repo.GetCustomProperties(), repo.GetHTMLURL()

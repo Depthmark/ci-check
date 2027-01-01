@@ -50,7 +50,8 @@ type Step struct {
 	// is not 0. Any other code means it could not do its work.
 	FindingsExitCode int `json:"findingsExitCode"`
 
-	// Blocking is the lowest level of SARIF that fails the check.
+	// Blocking is the lowest level of SARIF that fails the check, or "never" when
+	// findings are only shown.
 	Blocking string `json:"blocking"`
 
 	// Docs is the URL that the help pages of its rules start with. No other

@@ -50,6 +50,10 @@ spec:
                     More images, which its steps find as read-only folders at `/tools/<name>`. `/tools/ci-check` is always
                     there.
                   maxProperties: 20
+                  # Each name becomes a volume, `tool-<name>`, so it is a DNS label.
+                  x-kubernetes-validations:
+                    - rule: "self.all(k, k != 'ci-check' && k.matches('^[a-z0-9]([-a-z0-9]{0,56}[a-z0-9])?$'))"
+                      message: a tool is named by a DNS label of at most 58 characters, other than ci-check
                   additionalProperties:
                     type: object
                     required: [image]
@@ -141,14 +145,18 @@ spec:
                         default: 0
                       blocking:
                         type: string
-                        description: The lowest SARIF level that fails the check.
-                        enum: [note, warning, error]
+                        description: >-
+                          The lowest SARIF level that fails the check. With `never`, findings are only shown, and a
+                          program that could not do its work still fails the check.
+                        enum: [note, warning, error, never]
                         default: note
                       docs:
                         type: string
                         description: The URL that the help pages of its rules start with, for links to them. No other link in its report is shown.
                         pattern: '^https://[A-Za-z0-9.-]+/([A-Za-z0-9._/-]*/)?#?$'
                         maxLength: 200
+                    x-kubernetes-validations:
+                      - {rule: 'self.blocking != "never" || self.format == "sarif"', message: 'blocking: never needs format: sarif'}
               x-kubernetes-validations:
                 - {rule: '!has(self.steps) || has(self.reportsIn)', message: a check type with steps needs reportsIn}
                 - {rule: '!has(self.mandatory) || has(self.steps)', message: a mandatory check type needs steps}

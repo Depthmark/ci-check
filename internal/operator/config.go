@@ -26,6 +26,10 @@ type Config struct {
 	Namespace string
 	// AgentImage is the image of ci-check, which each check pod gets checkd from.
 	AgentImage string
+
+	// PullSecrets are the secrets that the check pods pull their images with, for
+	// a registry that is private.
+	PullSecrets []string
 	// Service is the checks service, the only one to reach a check pod.
 	Service Peer
 	// Broker is the only thing a check pod with grants reaches. Without one,
@@ -44,6 +48,11 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 	cfg := Config{
 		Namespace: getenv("POOL_OPERATOR_NAMESPACE"), NetworkPolicy: getenv("POOL_OPERATOR_NETWORK_POLICY"),
 		AgentImage: getenv("POOL_OPERATOR_AGENT_IMAGE"),
+	}
+	for _, name := range strings.Split(getenv("POOL_OPERATOR_PULL_SECRETS"), ",") {
+		if name != "" {
+			cfg.PullSecrets = append(cfg.PullSecrets, name)
+		}
 	}
 	if !label.MatchString(cfg.Namespace) {
 		return Config{}, fmt.Errorf("POOL_OPERATOR_NAMESPACE must be the namespace of the check pods (got %q)", cfg.Namespace)

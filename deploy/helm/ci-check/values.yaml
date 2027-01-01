@@ -146,7 +146,7 @@ service:
       cpu: 50m
       memory: 64Mi
     limits:
-      memory: 512Mi
+      memory: 1536Mi
   # -- Node selector
   nodeSelector: {}
   # -- Tolerations

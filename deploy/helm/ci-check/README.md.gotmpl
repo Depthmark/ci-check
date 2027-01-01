@@ -73,6 +73,7 @@ checkTypes:
 
 - **An image** is the one its authors publish: ci-check adds what it needs. It runs as user 65532, on a read-only root.
 - **A step passes** when it exits with 0, and the check run shows its output. With `format: sarif`, each finding goes on its line, `blocking` is the lowest level that fails the check, and `docs` is where links to the rules may go.
+- **To try a scanner** before it can stop anybody, give its step `blocking: never`: its findings are shown, and fail nothing. It needs `format: sarif`.
 - **A step that breaks**, runs out of time or writes no report fails the check: nothing passes because a program could not run.
 - **`inputs.ignoreFiles`** are the files that hide findings. A fork gets those of the default branch.
 

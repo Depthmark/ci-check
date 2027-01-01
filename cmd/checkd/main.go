@@ -28,12 +28,12 @@ func run(listen string) error {
 	if err := checkd.Hide(); err != nil {
 		return fmt.Errorf("hiding this process: %w", err)
 	}
-	cert, fingerprint, err := checkd.Certificate()
+	cert, public, err := checkd.Certificate()
 	if err != nil {
 		return err
 	}
-	// The checks service reads this line, the first of the log.
-	fmt.Println(fingerprint)
+	// The checks service reads it at the top of the log.
+	fmt.Print(string(public))
 	l, err := tls.Listen("tcp", listen, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13})
 	if err != nil {
 		return err

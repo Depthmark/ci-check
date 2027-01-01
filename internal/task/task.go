@@ -2,13 +2,14 @@
 // are built from it, so the two cannot drift.
 package task
 
-import (
-	"crypto/sha256"
-	"encoding/hex"
-)
-
 // Path is where checkd takes its one task.
 const Path = "/task"
+
+// ServerName is the name in the certificate of every checkd. The certificate is
+// new at each start, and checkd writes it in PEM at the top of its log, where
+// only the Kubernetes API can give it. The checks service trusts that one and no
+// other.
+const ServerName = "checkd"
 
 // Task is the one task of a check pod.
 type Task struct {
@@ -52,12 +53,4 @@ type Result struct {
 	// Error says why ExitCode means nothing: Timeout, or a program that did
 	// not start, was killed or wrote too much.
 	Error string `json:"error"`
-}
-
-// Fingerprint names a certificate in DER. checkd writes that of its own as the
-// first line of its log, where only the Kubernetes API can give it, and the
-// checks service talks to no other.
-func Fingerprint(der []byte) string {
-	sum := sha256.Sum256(der)
-	return "sha256:" + hex.EncodeToString(sum[:])
 }

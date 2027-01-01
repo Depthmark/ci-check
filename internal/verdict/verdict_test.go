@@ -43,6 +43,7 @@ func report(levels ...string) []byte {
 func TestConclusion(t *testing.T) {
 	anyLevel := check.Step{Name: "any", Format: check.FormatSARIF, Blocking: "note", FindingsExitCode: 10}
 	medium := check.Step{Name: "medium", Format: check.FormatSARIF, Blocking: "warning"}
+	never := check.Step{Name: "never", Format: check.FormatSARIF, Blocking: "never", FindingsExitCode: 10}
 	text := check.Step{Name: "hello", Format: check.FormatText}
 	clean := task.Result{Stdout: report()}
 	for name, c := range map[string]struct {
@@ -56,6 +57,9 @@ func TestConclusion(t *testing.T) {
 		"any level blocks":      {[]check.Step{anyLevel}, []task.Result{{Stdout: report("note"), ExitCode: 10}}, Failure, "1 blocking of 1 finding"},
 		"below the threshold":   {[]check.Step{medium}, []task.Result{{Stdout: report("note", "none")}}, Neutral, "2 findings, none blocking"},
 		"at the threshold":      {[]check.Step{medium}, []task.Result{{Stdout: report("note", "warning")}}, Failure, "1 blocking of 2 findings"},
+		"never blocks":          {[]check.Step{never}, []task.Result{{Stdout: report("error", "none"), ExitCode: 10}}, Neutral, "2 findings, none blocking"},
+		"never, and another":    {[]check.Step{never, medium}, []task.Result{{Stdout: report("error"), ExitCode: 10}, {Stdout: report("warning")}}, Failure, "1 blocking of 2 findings"},
+		"never, but broken":     {[]check.Step{never}, []task.Result{{Stdout: report("error"), ExitCode: 1}}, Failure, "never could not finish"},
 		"level of the rule":     {[]check.Step{medium}, []task.Result{{Stdout: report("default")}}, Failure, "1 blocking of 1 finding"},
 		"the worst decides":     {[]check.Step{medium, anyLevel}, []task.Result{{Stdout: report("note")}, {Stdout: report("note"), ExitCode: 10}}, Failure, "1 blocking of 2 findings"},
 		"another exit code":     {[]check.Step{anyLevel, medium}, []task.Result{{Stdout: report(), ExitCode: 1}, clean}, Failure, "any could not finish"},

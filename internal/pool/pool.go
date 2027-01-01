@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -16,7 +17,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,11 +33,7 @@ import (
 const (
 	refreshEvery = 10 * time.Second
 
-	// maxActive bounds the jobs that hold files in memory or ask GitHub for
-	// them. The others wait, and count as demand.
-	maxActive = 50
-
-	// waitAtMost is how long a job may wait for its files and a pod.
+	// waitAtMost is how long a job may wait for a pod, and then for a turn.
 	waitAtMost = 10 * time.Minute
 
 	// pollEvery is how often a pool without a warm pod is looked at again.
@@ -46,17 +42,26 @@ const (
 	// answerMargin is what checkd gets on top of the task's own timeout, to
 	// write its files and answer.
 	answerMargin   = 30 * time.Second
-	maxAnswerBytes = 128 << 20
-)
+	maxAnswerBytes = 48 << 20
 
-var fingerprintPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	// memoryBudget is what the jobs that read files and send them may hold at
+	// once, and jobBytes what one of them may hold at most: the files it reads
+	// (ghclient's maxReadBytes) and its answer. The container has headroom
+	// above the budget for the copies made while encoding and decoding. The
+	// budget, not a count, bounds the jobs, so that a few large ones cannot
+	// take the service down.
+	memoryBudget = 1 << 30
+	jobBytes     = 5<<20 + maxAnswerBytes
+	maxActive    = memoryBudget / jobBytes
+)
 
 // Check is a check type that has a program to run.
 type Check struct {
 	check.Type
-	Name    string
-	Pool    string        // empty when none runs it
-	Timeout time.Duration // of all its steps together
+	Name       string
+	Pool       string        // empty when none runs it
+	Timeout    time.Duration // of all its steps together
+	Generation int64         // of the check type: a pod is only for the one it was made for
 }
 
 // Pod is the one a job had, as the Kubernetes API names it.
@@ -96,8 +101,9 @@ type demand struct {
 // object is a Kubernetes object, as far as this package reads it.
 type object[Spec any] struct {
 	Metadata struct {
-		Name string `json:"name"`
-		UID  string `json:"uid"`
+		Name       string `json:"name"`
+		UID        string `json:"uid"`
+		Generation int64  `json:"generation"`
 	} `json:"metadata"`
 	Spec   Spec `json:"spec"`
 	Status struct {
@@ -182,7 +188,7 @@ func (p *Pools) refresh(ctx context.Context) error {
 		if i := slices.IndexFunc(checks, func(c Check) bool { return c.ReportsIn == t.Spec.ReportsIn }); i >= 0 {
 			return fmt.Errorf("check types %s and %s both report in %q", checks[i].Name, t.Metadata.Name, t.Spec.ReportsIn)
 		}
-		c := Check{Type: t.Spec, Name: t.Metadata.Name}
+		c := Check{Type: t.Spec, Name: t.Metadata.Name, Generation: t.Metadata.Generation}
 		for _, pool := range pools.Items {
 			// shortcut: the first pool of a type runs all its jobs, choose by repository when a type needs two
 			if pool.Spec.CheckType == c.Name {
@@ -214,7 +220,9 @@ func (p *Pools) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 }
 
 // Do runs the task that prepare returns in a pod of its own. A task without a
-// step needs no pod and gets no result. A pod that is lost is replaced once.
+// step needs no pod and gets no result. A pod that is lost is replaced once,
+// and each claim has its own wait, so a pod lost after a long send leaves the
+// next claim its full wait.
 func (p *Pools) Do(ctx context.Context, c Check, job string, prepare func(context.Context) (task.Task, error)) ([]task.Result, Pod, error) {
 	p.mu.Lock()
 	d := p.demands[c.Pool]
@@ -257,22 +265,24 @@ func (p *Pools) Do(ctx context.Context, c Check, job string, prepare func(contex
 	var pod Pod
 	for range 2 {
 		wants(1)
-		_, claiming := telemetry.Step(ctx, telemetry.Queue, "pod")
-		pod, err = p.claim(waiting, c.Pool, d, job)
-		claiming.End(err)
+		claiming, release := context.WithTimeoutCause(ctx, waitAtMost, fmt.Errorf("nothing for %s", waitAtMost))
+		_, claimStep := telemetry.Step(ctx, telemetry.Queue, "pod")
+		pod, err = p.claim(claiming, c.Pool, c.Generation, d, job)
+		claimStep.End(err)
+		release()
 		if err != nil {
 			return nil, pod, err
 		}
 		wants(0)
-		claimed := time.Now()
+		sentAt := time.Now()
 		results, err = p.send(ctx, pod, c.Timeout+answerMargin, t)
 		answered := time.Now()
-		scans, changed := credible(results, answered.Sub(claimed))
+		scans, changed := credible(results, answered.Sub(sentAt))
 		if changed {
 			p.logger.Warn("check pod sent times that cannot be", "pool", c.Pool, "pod", pod.Name, "pod_uid", pod.UID, "job", job)
 		}
 		pod.Started = answered.Add(-scans)
-		telemetry.Record(ctx, telemetry.Setup, "send", claimed, pod.Started, err)
+		telemetry.Record(ctx, telemetry.Setup, "send", sentAt, pod.Started, err)
 		_, deleting := telemetry.Step(ctx, telemetry.Cleanup, "pod")
 		p.delete(ctx, pod)
 		deleting.End(nil)
@@ -300,8 +310,9 @@ func credible(results []task.Result, took time.Duration) (steps time.Duration, c
 	return steps, changed
 }
 
-// claim takes a warm pod out of its pool for good.
-func (p *Pools) claim(ctx context.Context, pool string, d *demand, job string) (Pod, error) {
+// claim takes a warm pod out of its pool for good. The pod must be one made for
+// generation of its check type: one made for an older spec may lack the steps.
+func (p *Pools) claim(ctx context.Context, pool string, generation int64, d *demand, job string) (Pod, error) {
 	select {
 	case d.turn <- struct{}{}:
 		defer func() { <-d.turn }()
@@ -309,7 +320,7 @@ func (p *Pools) claim(ctx context.Context, pool string, d *demand, job string) (
 		return Pod{}, fmt.Errorf("waiting for a pod of %s: %w", pool, context.Cause(ctx))
 	}
 	for {
-		pod, err := p.tryClaim(ctx, pool, job)
+		pod, err := p.tryClaim(ctx, pool, generation, job)
 		if pod.Name != "" {
 			p.mu.Lock()
 			defer p.mu.Unlock()
@@ -326,8 +337,9 @@ func (p *Pools) claim(ctx context.Context, pool string, d *demand, job string) (
 
 // tryClaim returns no pod when the pool has none free, and the last error it
 // met on the way.
-func (p *Pools) tryClaim(ctx context.Context, pool, job string) (Pod, error) {
-	selector := url.Values{"labelSelector": {sandbox.LabelPool + "=" + pool + "," + sandbox.LabelState + "=" + sandbox.StateWarm}}
+func (p *Pools) tryClaim(ctx context.Context, pool string, generation int64, job string) (Pod, error) {
+	selector := url.Values{"labelSelector": {sandbox.LabelPool + "=" + pool + "," + sandbox.LabelState + "=" + sandbox.StateWarm +
+		"," + sandbox.LabelGeneration + "=" + strconv.FormatInt(generation, 10)}}
 	var pods list[struct {
 		NodeName string `json:"nodeName"`
 	}]
@@ -363,18 +375,18 @@ func (p *Pools) tryClaim(ctx context.Context, pool, job string) (Pod, error) {
 	return Pod{}, last
 }
 
-// send gives pod its task. It talks to the certificate whose fingerprint the
-// pod wrote in its log, and to no other.
+// send gives pod its task. It trusts the certificate that the pod wrote in its
+// log, and no other.
 func (p *Pools) send(ctx context.Context, pod Pod, timeout time.Duration, t task.Task) ([]task.Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var log []byte
-	if err := p.api.Do(ctx, http.MethodGet, p.pods+"/"+pod.Name+"/log?limitBytes=100", "", nil, &log); err != nil {
+	if err := p.api.Do(ctx, http.MethodGet, p.pods+"/"+pod.Name+"/log?limitBytes=4096", "", nil, &log); err != nil {
 		return nil, fmt.Errorf("reading its log: %w", err)
 	}
-	line, _, _ := strings.Cut(string(log), "\n")
-	if !fingerprintPattern.MatchString(line) {
-		return nil, errors.New("the first line of its log is no fingerprint")
+	trusted := x509.NewCertPool()
+	if !trusted.AppendCertsFromPEM(log) {
+		return nil, errors.New("its log holds no certificate")
 	}
 	body, err := json.Marshal(t)
 	if err != nil {
@@ -387,18 +399,7 @@ func (p *Pools) send(ctx context.Context, pod Pod, timeout time.Duration, t task
 	}
 	client := &http.Client{Transport: &http.Transport{
 		DisableKeepAlives: true,
-		TLSClientConfig: &tls.Config{
-			MinVersion: tls.VersionTLS13,
-			// No authority signs a certificate that checkd made at start: its
-			// fingerprint is compared instead.
-			InsecureSkipVerify: true, //nolint:gosec // see VerifyConnection
-			VerifyConnection: func(state tls.ConnectionState) error {
-				if task.Fingerprint(state.PeerCertificates[0].Raw) != line {
-					return errors.New("its certificate is not the one in its log")
-				}
-				return nil
-			},
-		},
+		TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: trusted, ServerName: task.ServerName},
 	}}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -422,6 +423,9 @@ func (p *Pools) send(ctx context.Context, pod Pod, timeout time.Duration, t task
 // delete also runs when the job was cancelled. The pool operator deletes the
 // pods this misses, some minutes later.
 func (p *Pools) delete(ctx context.Context, pod Pod) {
+	if pod.Name == "" { // none was claimed: the path would be the whole collection
+		return
+	}
 	err := p.api.Do(context.WithoutCancel(ctx), http.MethodDelete, p.pods+"/"+pod.Name, "", nil, nil)
 	if err != nil && !kube.NotFound(err) {
 		p.logger.Error("check pod not deleted", "pod", pod.Name, "error", err)

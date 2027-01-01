@@ -94,6 +94,8 @@ func Of(steps []check.Step, results []task.Result, files string) Verdict {
 			failsOn = shown[step.Blocking] + " and above"
 		case "error":
 			failsOn = shown[step.Blocking]
+		case "never":
+			failsOn = "no finding, only reports"
 		}
 		fmt.Fprintf(&table, "| %s | %s | %s |", code(step.Name+" "+version), result, failsOn)
 		for _, level := range []string{"error", "warning", "note"} {
@@ -122,7 +124,7 @@ func Of(steps []check.Step, results []task.Result, files string) Verdict {
 		lead = fmt.Sprintf("❌ **%s to fix.**", count(blocking))
 	case len(all) > 0:
 		v.Conclusion, v.Title = Neutral, count(len(all))+", none blocking"
-		lead = "✅ **Nothing to fix.** What was found does not block."
+		lead = "✅ **Nothing has to be fixed.** What was found does not block."
 	default:
 		v.Conclusion, v.Title, lead = Success, "No finding", "✅ **Nothing found.**"
 		if line, _, _ := strings.Cut(string(results[0].Stdout), "\n"); len(steps) == 1 && steps[0].Format != check.FormatSARIF && line != "" {
@@ -354,7 +356,7 @@ func parse(step check.Step, report []byte) ([]finding, string, error) {
 			}
 			// plumber's messages start with a link to the rule, shown on its own.
 			f.message = strings.TrimPrefix(r.Message.Text, fmt.Sprintf("[%s](%s): ", r.RuleID, f.help))
-			f.blocking = slices.Index(check.Levels, level) >= slices.Index(check.Levels, step.Blocking)
+			f.blocking = step.Blocking != "never" && slices.Index(check.Levels, level) >= slices.Index(check.Levels, step.Blocking)
 			if len(r.Locations) > 0 {
 				at := r.Locations[0].PhysicalLocation
 				f.path = strings.TrimPrefix(at.ArtifactLocation.URI, "./")

@@ -12,6 +12,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json/v2"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"math/big"
@@ -38,20 +39,20 @@ const (
 	maxStderrBytes = 4 << 10
 )
 
-// Certificate makes a certificate for this process alone, and returns its
-// fingerprint.
-func Certificate() (tls.Certificate, string, error) {
+// Certificate makes a certificate for this process alone, and returns it in PEM
+// too, for the log that publishes it.
+func Certificate() (tls.Certificate, []byte, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return tls.Certificate{}, "", fmt.Errorf("making a key: %w", err)
+		return tls.Certificate{}, nil, fmt.Errorf("making a key: %w", err)
 	}
-	// It is known by its fingerprint: nobody reads a name or a date in it.
-	template := &x509.Certificate{SerialNumber: big.NewInt(1), NotAfter: time.Now().AddDate(1, 0, 0)}
+	// Valid from the year 1, so that a late clock does not refuse it.
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{task.ServerName}, NotAfter: time.Now().AddDate(1, 0, 0)}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
 	if err != nil {
-		return tls.Certificate{}, "", fmt.Errorf("making a certificate: %w", err)
+		return tls.Certificate{}, nil, fmt.Errorf("making a certificate: %w", err)
 	}
-	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, task.Fingerprint(der), nil
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), nil
 }
 
 // Agent answers POST /task once, and 410 ever after.

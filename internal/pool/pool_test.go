@@ -41,7 +41,7 @@ const (
 type cluster struct {
 	t            *testing.T
 	types, pools string
-	log          string // what the pods log, their fingerprint if empty
+	log          string // what the pods log, their certificate if empty
 	last         bool   // no pod replaces the first one
 
 	mu      sync.Mutex
@@ -85,7 +85,7 @@ func (c *cluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !c.last {
 			c.add()
 		}
-	case r.URL.Query().Get("labelSelector") == "checks.depthmark.dev/pool=hello-pool,checks.depthmark.dev/state=warm":
+	case r.URL.Query().Get("labelSelector") == "checks.depthmark.dev/pool=hello-pool,checks.depthmark.dev/state=warm,checks.depthmark.dev/check-type-generation=0":
 		var items []string
 		for name, state := range c.state {
 			if state == "warm" {
@@ -103,12 +103,12 @@ func start(t *testing.T, c *cluster) (*Pools, error) {
 	c.t, c.state, c.agents = t, map[string]string{}, map[string]*checkd.Agent{}
 	c.add()
 
-	cert, fingerprint, err := checkd.Certificate()
+	cert, public, err := checkd.Certificate()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c.log == "" {
-		c.log = fingerprint
+		c.log = string(public)
 	}
 	l, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}})
 	if err != nil {
@@ -246,14 +246,22 @@ func TestTheTimesOfAPodFitInWhatItTook(t *testing.T) {
 }
 
 func TestAPodWithAnotherCertificateGetsNothing(t *testing.T) {
-	for name, log := range map[string]string{"another": task.Fingerprint([]byte("x")), "none": "panic: x"} {
+	_, another, err := checkd.Certificate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, log := range map[string]string{"another": string(another), "none": "panic: x"} {
+		want := "its log holds no certificate"
+		if log == string(another) {
+			want = "certificate signed by unknown authority"
+		}
 		t.Run(name, func(t *testing.T) {
 			c := &cluster{types: helloType, pools: helloPool, log: log}
 			p, err := start(t, c)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err := p.Do(t.Context(), p.Checks()[0], "job-1", hello); err == nil || !strings.Contains(err.Error(), "its log") {
+			if _, _, err := p.Do(t.Context(), p.Checks()[0], "job-1", hello); err == nil || !strings.Contains(err.Error(), want) {
 				t.Errorf("got %v", err)
 			}
 			for name, agent := range c.agents {

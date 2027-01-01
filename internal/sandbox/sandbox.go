@@ -11,6 +11,10 @@ const (
 	// from. The broker signs in its name.
 	LabelCheckType = "checks.depthmark.dev/check-type"
 
+	// LabelGeneration is the generation of the check type that the pod was made
+	// for. The checks service claims only pods of the generation it reads.
+	LabelGeneration = "checks.depthmark.dev/check-type-generation"
+
 	// LabelState is StateWarm until the checks service claims the pod for one
 	// job. The claim makes it StateClaimed, which takes the pod out of its
 	// pool for good.

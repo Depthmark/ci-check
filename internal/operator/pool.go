@@ -19,7 +19,8 @@ const (
 // image is pinned by digest.
 type CheckType struct {
 	Metadata struct {
-		Name string `json:"name"`
+		Name       string `json:"name"`
+		Generation int64  `json:"generation"`
 	} `json:"metadata"`
 	Spec struct {
 		// Image is the root of the pods, or empty for that of ci-check.
