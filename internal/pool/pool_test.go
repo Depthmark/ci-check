@@ -71,6 +71,14 @@ func (c *cluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, c.log+"\n")
 	case r.Method == http.MethodPatch:
 		data, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(data), `"value":"claimed"},{"op":"replace"`) { // given back, unsent
+			if c.state[name] != "claimed" {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				return
+			}
+			c.state[name] = "warm"
+			return
+		}
 		if c.state[name] != "warm" || !strings.HasPrefix(string(data), `[{"op":"test","path":"/metadata/labels/checks.depthmark.dev~1state","value":"warm"},`) {
 			w.WriteHeader(http.StatusUnprocessableEntity)
 			return
@@ -207,7 +215,7 @@ func TestAJobTellsWhereItsTimeWent(t *testing.T) {
 	for _, s := range spans.GetSpans() {
 		got = append(got, s.Name)
 	}
-	if want := []string{"queue turn", "queue pod", "setup send", "cleanup pod", "run ci-check"}; !slices.Equal(got, want) {
+	if want := []string{"queue pod", "queue turn", "setup send", "cleanup pod", "run ci-check"}; !slices.Equal(got, want) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
@@ -308,7 +316,7 @@ func TestAJobThatLostItsPodIsDemandAgain(t *testing.T) {
 	}
 }
 
-func TestAJobThatNeedsNoPodTakesNone(t *testing.T) {
+func TestAJobThatNeedsNoPodGivesBackTheOneItClaimed(t *testing.T) {
 	c := &cluster{types: helloType, pools: helloPool}
 	p, err := start(t, c)
 	if err != nil {
@@ -323,15 +331,17 @@ func TestAJobThatNeedsNoPodTakesNone(t *testing.T) {
 			t.Errorf("got %v, %v, want %v", results, err, want)
 		}
 	}
-	if len(c.deleted) != 0 || strings.Contains(metrics(p), " 1") {
-		t.Errorf("a pod was used: %v\n%s", c.deleted, metrics(p))
+	if len(c.deleted) != 0 || c.state["pod-1"] != "warm" {
+		t.Errorf("a pod was deleted or left claimed: %v %v", c.deleted, c.state)
 	}
 }
 
 func TestAWaitingJobCountsAsDemandUntilItGivesUp(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		// No server here: the clock of this test only moves without one.
-		p := &Pools{active: make(chan struct{}, 1), demands: map[string]*demand{"p": {turn: make(chan struct{}, 1)}}}
+		turn := make(chan struct{}, 1)
+		turn <- struct{}{} // another job holds the turn for the pod of p
+		p := &Pools{active: make(chan struct{}, 1), demands: map[string]*demand{"p": {turn: turn}}}
 		p.active <- struct{}{}
 		done := make(chan error)
 		go func() {

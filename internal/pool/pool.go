@@ -220,9 +220,7 @@ func (p *Pools) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 }
 
 // Do runs the task that prepare returns in a pod of its own. A task without a
-// step needs no pod and gets no result. A pod that is lost is replaced once,
-// and each claim has its own wait, so a pod lost after a long send leaves the
-// next claim its full wait.
+// step needs no pod and gets no result. A pod that is lost is replaced once.
 func (p *Pools) Do(ctx context.Context, c Check, job string, prepare func(context.Context) (task.Task, error)) ([]task.Result, Pod, error) {
 	p.mu.Lock()
 	d := p.demands[c.Pool]
@@ -237,11 +235,40 @@ func (p *Pools) Do(ctx context.Context, c Check, job string, prepare func(contex
 		d.waiting += pods - counted
 		counted = pods
 	}
-	wants(1)
 	defer wants(0)
 
+	var results []task.Result
+	var pod Pod
+	var err error
+	for range 2 {
+		var lost bool
+		results, pod, lost, err = p.attempt(ctx, c, d, job, prepare, wants)
+		if !lost {
+			break
+		}
+		p.logger.Warn("check pod lost", "pool", c.Pool, "pod", pod.Name, "job", job, "error", err)
+	}
+	return results, pod, err
+}
+
+// attempt is one try of Do, with a wait of its own. It claims a pod before it
+// takes a turn: a job waiting for a pod holds no turn that another pool could
+// use, and holds no files either. lost says that the pod failed before it
+// answered.
+func (p *Pools) attempt(ctx context.Context, c Check, d *demand, job string, prepare func(context.Context) (task.Task, error), wants func(int)) (results []task.Result, pod Pod, lost bool, err error) {
 	waiting, cancel := context.WithTimeoutCause(ctx, waitAtMost, fmt.Errorf("nothing for %s", waitAtMost))
 	defer cancel()
+	if c.Pool != "" {
+		wants(1)
+		_, claiming := telemetry.Step(ctx, telemetry.Queue, "pod")
+		pod, err = p.claim(waiting, c.Pool, c.Generation, d, job)
+		claiming.End(err)
+		wants(0)
+		if err != nil {
+			return nil, Pod{}, false, err
+		}
+	}
+	claimed := time.Now()
 	_, turn := telemetry.Step(ctx, telemetry.Queue, "turn")
 	select {
 	case p.active <- struct{}{}:
@@ -250,48 +277,58 @@ func (p *Pools) Do(ctx context.Context, c Check, job string, prepare func(contex
 	case <-waiting.Done():
 		err := fmt.Errorf("waiting for a turn: %w", context.Cause(waiting))
 		turn.End(err)
-		return nil, Pod{}, err
+		p.release(ctx, pod)
+		return nil, Pod{}, false, err
 	}
 	t, err := prepare(waiting)
 	if err != nil || len(t.Steps) == 0 {
-		return nil, Pod{}, err
+		p.release(ctx, pod)
+		return nil, Pod{}, false, err
 	}
 	if c.Pool == "" {
-		return nil, Pod{}, errors.New("no pool runs this check")
+		return nil, Pod{}, false, errors.New("no pool runs this check")
 	}
 	t.TimeoutSeconds = int(c.Timeout / time.Second)
 
-	var results []task.Result
-	var pod Pod
-	for range 2 {
-		wants(1)
-		claiming, release := context.WithTimeoutCause(ctx, waitAtMost, fmt.Errorf("nothing for %s", waitAtMost))
-		_, claimStep := telemetry.Step(ctx, telemetry.Queue, "pod")
-		pod, err = p.claim(claiming, c.Pool, c.Generation, d, job)
-		claimStep.End(err)
-		release()
-		if err != nil {
-			return nil, pod, err
-		}
-		wants(0)
-		sentAt := time.Now()
-		results, err = p.send(ctx, pod, c.Timeout+answerMargin, t)
-		answered := time.Now()
-		scans, changed := credible(results, answered.Sub(sentAt))
-		if changed {
-			p.logger.Warn("check pod sent times that cannot be", "pool", c.Pool, "pod", pod.Name, "pod_uid", pod.UID, "job", job)
-		}
-		pod.Started = answered.Add(-scans)
-		telemetry.Record(ctx, telemetry.Setup, "send", sentAt, pod.Started, err)
-		_, deleting := telemetry.Step(ctx, telemetry.Cleanup, "pod")
-		p.delete(ctx, pod)
-		deleting.End(nil)
-		if err == nil || ctx.Err() != nil {
-			break
-		}
-		p.logger.Warn("check pod lost", "pool", c.Pool, "pod", pod.Name, "job", job, "error", err)
+	results, err = p.send(ctx, pod, c.Timeout+answerMargin, t)
+	answered := time.Now()
+	scans, changed := credible(results, answered.Sub(claimed))
+	if changed {
+		p.logger.Warn("check pod sent times that cannot be", "pool", c.Pool, "pod", pod.Name, "pod_uid", pod.UID, "job", job)
 	}
-	return results, pod, err
+	pod.Started = answered.Add(-scans)
+	telemetry.Record(ctx, telemetry.Setup, "send", claimed, pod.Started, err)
+	_, deleting := telemetry.Step(ctx, telemetry.Cleanup, "pod")
+	p.delete(ctx, pod)
+	deleting.End(nil)
+	return results, pod, err != nil && ctx.Err() == nil, err
+}
+
+// release gives back a pod that was claimed but never sent a task, so that it
+// is warm again and the pool does not replace it. A pod that cannot be given
+// back is deleted.
+func (p *Pools) release(ctx context.Context, pod Pod) {
+	if pod.Name == "" { // none was claimed
+		return
+	}
+	path := func(key string) string { return "/metadata/labels/" + strings.ReplaceAll(key, "/", "~1") }
+	annotation := func(key string) string { return "/metadata/annotations/" + strings.ReplaceAll(key, "/", "~1") }
+	type op struct {
+		Op    string  `json:"op"`
+		Path  string  `json:"path"`
+		Value *string `json:"value,omitzero"`
+	}
+	value := func(s string) *string { return &s }
+	ops := []op{
+		{Op: "test", Path: path(sandbox.LabelState), Value: value(sandbox.StateClaimed)},
+		{Op: "replace", Path: path(sandbox.LabelState), Value: value(sandbox.StateWarm)},
+		{Op: "remove", Path: annotation(sandbox.AnnotationClaim)},
+		{Op: "replace", Path: annotation(sandbox.AnnotationClaimedAt), Value: value("")},
+	}
+	if err := p.api.Do(context.WithoutCancel(ctx), http.MethodPatch, p.pods+"/"+pod.Name, "application/json-patch+json", ops, nil); err != nil {
+		p.logger.Warn("check pod not given back, so deleted", "pod", pod.Name, "error", err)
+		p.delete(ctx, pod)
+	}
 }
 
 // credible makes the times in results fit in the time their pod took, and says
