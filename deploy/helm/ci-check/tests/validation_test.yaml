@@ -13,3 +13,6 @@ tests:
   - it: refuses to close the operator's own namespace
     set: {sandbox.namespace: ci-check}
     asserts: [{failedTemplate: {errorPattern: sandbox.namespace must differ from the release's namespace}}]
+  - it: needs the Secret of the App it answers as
+    set: {github.appId: 1}
+    asserts: [{failedTemplate: {errorPattern: github.existingSecret is required with github.appId}}]

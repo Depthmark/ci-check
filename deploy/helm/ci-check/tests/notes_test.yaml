@@ -1,0 +1,16 @@
+suite: notes
+release:
+  name: ci-check
+  namespace: ci-check
+templates:
+  - NOTES.txt
+values:
+  - ../ci/checks-values.yaml
+tests:
+  - it: names the one check to require, and nothing to repair
+    asserts:
+      - matchRegexRaw: {pattern: "ruleset of each repository:\n  depthmark/required-checks\n"}
+      - notMatchRegexRaw: {pattern: No pool here}
+  - it: warns about a check that no pool runs
+    set: {pools.hello-world.checkType: other}
+    asserts: [{matchRegexRaw: {pattern: "No pool here runs hello-world,"}}]

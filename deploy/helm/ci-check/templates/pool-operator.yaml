@@ -93,7 +93,8 @@ spec:
             {{- with .Values.operator.broker }}
             - {name: POOL_OPERATOR_BROKER, value: {{ . | quote }}}
             {{- end }}
-            {{- with .Values.operator.metricsUrl }}
+            {{- $service := printf "http://%s-checks-service.%s.svc:8080/metrics" (include "ci-check.fullname" .) .Release.Namespace }}
+            {{- with .Values.operator.metricsUrl | default (ternary $service "" (ne (int64 .Values.github.appId) 0)) }}
             - {name: POOL_OPERATOR_METRICS_URL, value: {{ . | quote }}}
             {{- end }}
           securityContext:

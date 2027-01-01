@@ -90,7 +90,8 @@ func New(base, caFile, tokenFile string) (*Client, error) {
 }
 
 // Do calls path, sends in as JSON of contentType and decodes a success into
-// out. Either may be nil. Any other answer is a *StatusError.
+// out, or copies it there when out is a *[]byte, as a pod's log needs. Either
+// may be nil. Any other answer is a *StatusError.
 func (c *Client) Do(ctx context.Context, method, path, contentType string, in, out any) error {
 	var body io.Reader
 	if in != nil {
@@ -132,7 +133,11 @@ func (c *Client) Do(ctx context.Context, method, path, contentType string, in, o
 		_ = json.Unmarshal(data, &status) // a proxy in front may answer in HTML
 		return &StatusError{Code: resp.StatusCode, Message: status.Message}
 	}
-	if out == nil {
+	switch out := out.(type) {
+	case nil:
+		return nil
+	case *[]byte:
+		*out = data
 		return nil
 	}
 	if err := json.Unmarshal(data, out); err != nil {

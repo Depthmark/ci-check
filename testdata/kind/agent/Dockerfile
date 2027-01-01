@@ -1,5 +1,5 @@
-# The stand-in for a check image: a binary named checkd on the PATH, and a
-# shell-less root, as the scanner image will have.
+# The programs that stand in for what the test is not about, on a shell-less
+# root, as the check images have.
 FROM scratch
-COPY checkd /usr/bin/checkd
+COPY . /usr/bin/
 USER 65532:65532

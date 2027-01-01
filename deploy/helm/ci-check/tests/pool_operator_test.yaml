@@ -91,3 +91,11 @@ tests:
       - equal: {path: metadata.namespace, value: checks-sandbox}
       - equal: {path: roleRef.name, value: ci-check-pool-operator}
       - equal: {path: subjects, value: [{kind: ServiceAccount, name: ci-check-pool-operator, namespace: checks}]}
+
+  - it: reads the demand from the checks service of the chart
+    values: [../ci/checks-values.yaml]
+    documentSelector: {path: kind, value: Deployment}
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: POOL_OPERATOR_METRICS_URL, value: "http://ci-check-checks-service.ci-check.svc:8080/metrics"}

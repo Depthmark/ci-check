@@ -29,6 +29,9 @@ updates:
       docker-dependencies:
         patterns:
           - "*"
+    ignore:
+      # The version of the ubuntu-24.04 runner, see Dockerfile.scanners.
+      - dependency-name: koalaman/shellcheck
     open-pull-requests-limit: 5
     rebase-strategy: auto
 

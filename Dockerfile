@@ -6,8 +6,7 @@ FROM --platform=$BUILDPLATFORM cgr.dev/chainguard/go:latest@sha256:2ba57c427ac66
 WORKDIR /build
 ENV GOMODCACHE=/cache/mod GOCACHE=/cache/build GOTOOLCHAIN=local
 
-# go.sum* matches nothing until the module has a dependency.
-COPY go.mod go.sum* ./
+COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/cache/mod,sharing=locked \
     go mod download && go mod verify
 
@@ -18,7 +17,8 @@ ARG TARGETARCH=amd64
 RUN --mount=type=cache,target=/cache/mod,sharing=locked \
     --mount=type=cache,target=/cache/build,sharing=locked \
     CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
-    go build -trimpath -ldflags="-s -w" -o /out/ ./cmd/...
+    go build -trimpath -ldflags="-s -w" -o /out/ ./cmd/... && \
+    sh deploy/licenses.sh /licenses/libraries /out/*
 
 FROM cgr.dev/chainguard/static:latest@sha256:9616212efb30553fb3426d2ce6dc82ff0c0199b209052683a76401331b654b80
 
@@ -30,8 +30,12 @@ LABEL org.opencontainers.image.licenses="MIT"
 LABEL org.opencontainers.image.version="0.0.0"
 # x-release-please-end
 
-# One image holds every command; each Deployment names the one it runs.
+# One image holds every command; each Deployment names the one it runs. A check
+# pod looks checkd and the programs of its check up on the PATH.
 COPY --from=builder /out/ /
+COPY --from=builder /licenses/ /licenses/
+COPY LICENSE /licenses/ci-check/
+ENV PATH=/
 
 # Numeric, so Kubernetes can enforce runAsNonRoot without reading /etc/passwd.
 USER 65532:65532

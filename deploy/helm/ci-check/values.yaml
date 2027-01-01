@@ -24,8 +24,76 @@ sandbox:
   # -- Kind of policy that closes it: `cilium` or `kubernetes`. Required
   networkPolicy: ""
 
-# -- Check types, by name. Each value is the `spec` of a `CheckType`
-checkTypes: {}
+github:
+  # -- ID of the GitHub App that receives the pull requests and writes the checks. 0 installs the pool operator alone
+  appId: 0
+  # -- Existing Secret with the App's `private-key.pem` and its `webhook-secret`. Required with `appId`. During a rotation, `next-webhook-secret` is accepted too
+  existingSecret: ""
+  # -- Check run that passes when all the checks a pull request needs do: the only one to require in a ruleset. Never change it afterwards
+  requiredCheck: depthmark/required-checks
+  # -- REST API of a GitHub Enterprise Server (`https://<host>/api/v3/`), `https` only
+  apiUrl: ""
+
+tracing:
+  # -- OTLP over HTTP address of a trace collector, as `http://tempo.monitoring:4318`. Empty traces nothing. A network policy must let the checks service reach it
+  endpoint: ""
+
+# -- Check types, by name. Each value is the `spec` of a `CheckType`. Two come with the chart: give each a pool, or remove it with `null`
+# @default -- `hello-world` and `workflow-security`, in [values.yaml](values.yaml)
+checkTypes:
+  # The smallest check there is: it prints one line. It is for the repositories
+  # that ask for it. Its image is ci-check's own.
+  hello-world:
+    grants: []
+    reportsIn: depthmark/hello-world
+    steps:
+      - {name: hello-world, cmd: [hello-world]}
+
+  # GitHub Actions workflows, read by four scanners that need no network. No
+  # repository can do without it. Its image is checks-scanners.
+  workflow-security:
+    grants: []
+    reportsIn: depthmark/review-baseline
+    mandatory: [{repos: ['*']}]
+    inputs:
+      include: [.github/workflows/, action.yml, action.yaml]
+      ignoreFiles: [actionlint.yml, actionlint.yaml, .plumber.yaml, .poutine.yml, .github/poutine.yml, zizmor.yml, zizmor.yaml]
+    steps:
+      # Syntax and types, and the shell scripts through ShellCheck. It writes no
+      # SARIF by itself. Any finding blocks.
+      - name: actionlint
+        when: [.github/workflows/]
+        cmd:
+          - actionlint
+          - -format
+          - >-
+            {"runs":[{"tool":{"driver":{"version":{{json getVersion}}}},"results":[{{range $i, $e := .}}{{if $i}},{{end}}
+            {"ruleId":{{json $e.Kind}},"level":"{{if eq $e.Kind "shellcheck"}}warning{{else}}error{{end}}","message":{"text":{{json $e.Message}}},"locations":[{"physicalLocation":
+            {"artifactLocation":{"uri":{{json $e.Filepath}}},"region":{"startLine":{{$e.Line}}}}}]}{{end}}]}]}
+        format: sarif
+        findingsExitCode: 1
+      # Medium and above blocks. In this format it exits with 0 whatever it finds.
+      - name: zizmor
+        cmd: [zizmor, --offline, --collect, 'workflows,actions', --format, sarif, .]
+        format: sarif
+        blocking: warning
+        docs: https://docs.zizmor.sh/audits/#
+      # Any finding blocks. The rule left out flags every action that is not from
+      # a verified creator; plumber has a list of trusted ones instead.
+      - name: poutine
+        cmd: [poutine, analyze_local, ., --quiet, --format, sarif, --fail-on-violation, --skip, github_action_from_unverified_creator_used]
+        format: sarif
+        findingsExitCode: 10
+        docs: https://boostsecurityio.github.io/poutine/rules/
+      # Any finding blocks, which is its own default too: without a token it cannot
+      # tell what a workflow may do, and rates even a script injection as a note.
+      # The two controls left out read the settings of the repository.
+      - name: plumber
+        cmd: [plumber, analyze, --provider, github, --print=false, --skip-controls, 'branchMustBeProtected,tagMustBeProtected', --sarif, /dev/stdout]
+        env: {PLUMBER_DISABLE_GITHUB_API: '1', PLUMBER_NO_UPDATE_CHECK: '1'}
+        format: sarif
+        findingsExitCode: 1
+        docs: https://getplumber.io/docs/cli/issues/
 
 # -- Pools of warm check pods, by name. Each value is the `spec` of a `SandboxPool`
 pools: {}
@@ -33,7 +101,7 @@ pools: {}
 operator:
   # -- The broker, the only thing a check pod with grants reaches, as `<namespace>/<app.kubernetes.io/name>`. Without it, a pool with grants does not run
   broker: ""
-  # -- Where the checks service exports its demand. Without it, each pool stays at its `min`
+  # -- Where the checks service exports its demand (defaults to the chart's own). Without either, each pool stays at its `min`
   metricsUrl: ""
   # -- Pod annotations
   podAnnotations: {}
@@ -45,6 +113,24 @@ operator:
       memory: 32Mi
     limits:
       memory: 128Mi
+  # -- Node selector
+  nodeSelector: {}
+  # -- Tolerations
+  tolerations: []
+  # -- Affinity rules
+  affinity: {}
+
+service:
+  # -- Pod annotations
+  podAnnotations: {}
+  # -- Pod labels
+  podLabels: {}
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 512Mi
   # -- Node selector
   nodeSelector: {}
   # -- Tolerations
