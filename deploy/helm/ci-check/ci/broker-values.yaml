@@ -11,11 +11,15 @@ sandbox:
   networkPolicy: kubernetes
 checkTypes:
   workflow-security: {grants: []}
-  workflow-security-online: {grants: [github-read, advisories]}
+  workflow-security-online:
+    grants: [github-read, advisories]
+    image: ghcr.io/example/workflow-scan@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    tools:
+      git:
+        image: ghcr.io/example/git@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 pools:
   offline:
     checkType: workflow-security
-    image: ghcr.io/example/workflow-scan@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     runtimeClassName: runc
     min: 0
     max: 4
@@ -23,7 +27,6 @@ pools:
     resources: {limits: {memory: 1Gi}}
   online:
     checkType: workflow-security-online
-    image: ghcr.io/example/workflow-scan@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     runtimeClassName: kata
     hostUsers: true
     min: 1

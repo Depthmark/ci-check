@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Proves the chart and its operator on a throwaway kind cluster: what the check
-# pods reach, how a pool follows demand, what comes back when someone tampers,
-# and what an uninstall leaves.
+# Proves the chart on a throwaway kind cluster: what the check pods reach, how a
+# pool follows demand, what comes back when someone tampers, what an uninstall
+# leaves, and what a pull request gets from its checks.
 #
 #	testdata/kind/test.sh kubernetes   kind's own network and NetworkPolicy
 #	testdata/kind/test.sh cilium       Cilium, against a cluster-wide allow-all
@@ -51,10 +51,10 @@ spec:
   automountServiceAccountToken: false
   securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
   containers:
-    - {name: a, image: "$agent", command: [checkd, $3], securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}}
+    - {name: a, image: check-agent:kind, command: [checkd, $3], securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}}
 YAML
 }
-check_type() { # <name> <grants>
+check_type() { # <name> <grants and more>
   cat <<YAML
 ---
 apiVersion: checks.depthmark.dev/v1alpha1
@@ -63,11 +63,11 @@ metadata: {name: $1, namespace: checks-sandbox}
 spec: {grants: $2}
 YAML
 }
-pool_spec() { # <check type> <grants> [image]
-  echo "{checkType: $1, image: \"${3:-$agent}\", runtimeClassName: runc, min: 2, max: 6, taskTimeoutSeconds: 60, grants: $2," \
+pool_spec() { # <check type> <grants>
+  echo "{checkType: $1, runtimeClassName: runc, min: 2, max: 6, taskTimeoutSeconds: 60, grants: $2," \
     "resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 64Mi}}}"
 }
-pool() { # <name> <check type> <grants> [image]
+pool() { # <name> <check type> <grants>
   cat <<YAML
 ---
 apiVersion: checks.depthmark.dev/v1alpha1
@@ -109,14 +109,10 @@ fi
 
 echo "== images"
 CGO_ENABLED=0 GOOS=linux go build -trimpath -o "$tmp/image/checkd" ./testdata/kind/agent
-docker build -q -t check-agent:kind -f testdata/kind/agent/Dockerfile "$tmp/image"
+CGO_ENABLED=0 GOOS=linux go build -trimpath -o "$tmp/image/github" ./testdata/kind/github
 docker build -q -t ci-check:kind .
+docker build -q -t check-agent:kind -f testdata/kind/agent/Dockerfile "$tmp/image"
 kind load docker-image --name "$cluster" check-agent:kind ci-check:kind
-for n in $(kind get nodes --name "$cluster"); do # a pool names its image by digest, which kind does not load
-  digest=$(docker exec "$n" ctr -n k8s.io images ls name==docker.io/library/check-agent:kind | awk 'NR==2{print $3}')
-  agent=docker.io/library/check-agent@$digest
-  docker exec "$n" ctr -n k8s.io images tag docker.io/library/check-agent:kind "$agent" >/dev/null
-done
 
 echo "== chart"
 for n in ci-check checks-sandbox other; do
@@ -155,7 +151,7 @@ YAML
   stand_in other checks-broker --listen=:8443
 } | kubectl apply -f -
 helm install ci-check deploy/helm/ci-check --namespace ci-check --wait --values - <<YAML
-image: {registry: "", repository: ci-check, tag: kind}
+image: {registry: "", repository: check-agent, tag: kind}
 sandbox: {networkPolicy: $flavour}
 operator: {broker: ci-check/checks-broker, metricsUrl: "http://checks-service.ci-check.svc:8080/metrics"}
 checkTypes: {offline: {grants: []}}
@@ -240,11 +236,18 @@ policies() { sandbox get "$kind" -o name | grep -c .; }
 confinement() { sandbox get deployment online -o jsonpath='{.spec.template.spec.hostUsers}/{.spec.template.spec.automountServiceAccountToken}'; }
 eventually "deleted policies come back" 2 policies
 eventually "a weakened Deployment is put back" false/false confinement
-for bad in "$(pool bad offline '[]' check-agent:latest)" "$(pool bad offline '[]' | sed 's/runtimeClassName: runc, //')" \
+unpinned='image: "check-agent:latest"'
+for bad in "$(check_type bad "[], $unpinned")" "$(check_type bad "[], tools: {a: {$unpinned}}")" "$(pool bad offline '[]' | sed 's/runtimeClassName: runc, //')" \
   "$(pool bad offline '[]' | sed 's/min: 2/min: 7/')" "$(pool bad offline '[]' | sed 's/limits: {memory: 64Mi}/limits: {cpu: 1}/')" \
-  "$(pool bad offline '[]' | sed 's/checkType: offline, //')" "$(check_type bad '["GET github.com"]')"; do
+  "$(pool bad offline '[]' | sed 's/checkType: offline, //')" "$(check_type bad '["GET github.com"]')" \
+  "$(check_type bad '[], steps: [{name: a, cmd: [a]}]')" "$(check_type bad '[], mandatory: [{repos: ["*"]}]')" \
+  "$(check_type bad '[], reportsIn: a, steps: [{name: a, cmd: [a]}], mandatory: [{}]')" \
+  "$(check_type bad '[], reportsIn: a, steps: [{name: a, cmd: [a], when: [b]}]')" \
+  "$(check_type bad '[], reportsIn: a, steps: [{name: a, cmd: [a], blocking: never}]')"; do
   expect "an unsafe pool or check type is refused" refused "$(kubectl apply --dry-run=server -f - <<<"$bad" >/dev/null 2>&1 && echo accepted || echo refused)"
 done
+expect "a check type that only reports is not" accepted \
+  "$(check_type good '[], reportsIn: a, steps: [{name: a, cmd: [a], format: sarif, blocking: never}]' | kubectl apply --dry-run=server -f - >/dev/null 2>&1 && echo accepted || echo refused)"
 pool stuck offline '[]' | sed 's/runtimeClassName: runc/runtimeClassName: absent/' | kubectl apply -f - >/dev/null
 why() { sandbox get sandboxpool stuck -o jsonpath='{.status.message}' | grep -o 'RuntimeClass "absent" not found'; }
 eventually "a pool that cannot start says why" 'RuntimeClass "absent" not found' why
@@ -262,5 +265,56 @@ helm uninstall ci-check --namespace ci-check --wait >/dev/null
 left() { sandbox get pods -o 'jsonpath={.items[*].metadata.name}'; }
 eventually "an uninstall leaves that pod and no other" "$held" left
 expect "its network is still closed" closed "$(probe checks-sandbox "$held" dial 1.1.1.1:443)"
+
+echo "== what a pull request gets"
+openssl genrsa -out "$tmp/key.pem" 2048 2>/dev/null
+kubectl -n ci-check create secret generic github-app --from-file=private-key.pem="$tmp/key.pem" --from-literal=webhook-secret=kind
+limits='resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 1Gi}}'
+helm install ci-check deploy/helm/ci-check --namespace ci-check --wait --values - <<YAML
+image: {registry: "", repository: ci-check, tag: kind}
+sandbox: {networkPolicy: $flavour}
+github: {appId: 9, existingSecret: github-app}
+checkTypes:
+  critical:
+    grants: []
+    reportsIn: depthmark/critical
+    mandatory: [{repos: [other]}, {repos: [R], customProperties: {tier: [critical]}}]
+    inputs: {include: ['*.tf']}
+    steps: [{name: critical, cmd: [hello-world]}]
+pools:
+  hello-world: {checkType: hello-world, runtimeClassName: runc, min: 1, max: 4, taskTimeoutSeconds: 10, $limits}
+  critical: {checkType: critical, runtimeClassName: runc, min: 0, max: 1, taskTimeoutSeconds: 10, $limits}
+  workflow-security: {checkType: workflow-security, runtimeClassName: runc, min: 1, max: 4, taskTimeoutSeconds: 60, $limits}
+YAML
+kubectl -n ci-check patch deployment ci-check-checks-service --patch "
+spec: {template: {spec: {containers: [
+  {name: checks-service, env: [{name: CHECKS_GITHUB_API_URL, value: 'http://127.0.0.1:8081/'}]},
+  {name: github, image: 'check-agent:kind', command: [github], securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}}]}}}" >/dev/null
+kubectl -n ci-check rollout status deployment ci-check-checks-service --timeout=60s >/dev/null
+github() { kubectl -n ci-check exec deployment/ci-check-checks-service -c github -- github "$@"; }
+# What each gets, in order: the check that its custom property makes mandatory,
+# the one that its default branch asks for, the sum, and the mandatory one.
+others() { echo "depthmark/critical success: $1; depthmark/hello-world success: Hello World; depthmark/required-checks $2; depthmark/review-baseline"; }
+pass=$(others 'Nothing to check' 'success: 3 of 3 required checks passed')
+fail=$(others 'Nothing to check' 'failure: 1 of 3 required checks failed')
+four='failure: actionlint,plumber,poutine,zizmor'
+pulled() { [ "$(sandbox get sandboxpool workflow-security -o jsonpath='{.status.ready}')" = 1 ] && echo yes; }
+eventually "the official images of the scanners are pulled" yes pulled
+for head in a b c d "e fork" f 1; do
+  expect "a signed pull request is taken: $head" 202 "$(github open $head)"
+done
+eventually "each scanner finds something in the bad workflow" "$fail $four" github runs a
+eventually "none does in the clean one" "$pass success: No finding" github runs b
+eventually "nothing is read where there is no workflow" "$pass success: Nothing to check" github runs c
+eventually "ignore files count" "$pass success: No finding" github runs d
+eventually "but not those of a fork" "$fail $four" github runs e
+eventually "a link instead of a file to read fails the check" "$fail failure: This check could not run" github runs f
+eventually "so does asking for a check that does not exist, beside those that run" \
+  "$(others 'Hello World' 'failure: The required checks are not all known') success: Nothing to check" github runs 1
+ran() { kubectl -n ci-check logs deployment/ci-check-checks-service -c checks-service | grep -o '"pod":"[^"]*"' | sort -u | wc -l | tr -d ' '; }
+expect "each of the twelve checks that ran had a pod of its own" 12 "$(ran)"
+claimed() { sandbox get sandboxpools critical hello-world workflow-security -o 'jsonpath={.items[*].status.claimed}'; }
+eventually "which is gone" "0 0 0" claimed
+[ $failed = 0 ] || kubectl -n ci-check logs deployment/ci-check-checks-service -c checks-service --tail=30
 
 exit $failed

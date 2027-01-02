@@ -1,0 +1,132 @@
+{{- if .Values.github.appId }}
+{{- include "ci-check.validate" . -}}
+{{- $name := printf "%s-checks-service" (include "ci-check.fullname" .) -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ci-check.labels" . | nindent 4 }}
+    {{- include "ci-check.service.selectorLabels" . | nindent 4 }}
+---
+# Its whole access: the sandbox's namespace, to claim a check pod, read the
+# certificate in its log and delete it. It cannot create a pod, run a command in
+# one, or read a secret.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Values.sandbox.namespace }}
+  labels:
+    {{- include "ci-check.labels" . | nindent 4 }}
+    {{- include "ci-check.service.selectorLabels" . | nindent 4 }}
+rules:
+  - {apiGroups: [checks.depthmark.dev], resources: [checktypes, sandboxpools], verbs: [list]}
+  - {apiGroups: [""], resources: [pods], verbs: [list, patch, delete]}
+  - {apiGroups: [""], resources: [pods/log], verbs: [get]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Values.sandbox.namespace }}
+  labels:
+    {{- include "ci-check.labels" . | nindent 4 }}
+    {{- include "ci-check.service.selectorLabels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - {kind: ServiceAccount, name: {{ $name }}, namespace: {{ .Release.Namespace }}}
+---
+# Publish /webhook and nothing else: /metrics asks for no password.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ci-check.labels" . | nindent 4 }}
+    {{- include "ci-check.service.selectorLabels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "ci-check.service.selectorLabels" . | nindent 4 }}
+  ports: [{name: http, port: 8080, targetPort: http}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ci-check.labels" . | nindent 4 }}
+    {{- include "ci-check.service.selectorLabels" . | nindent 4 }}
+spec:
+  # One replica, gone before the next one starts: the jobs are in its memory.
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      {{- include "ci-check.service.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      {{- with .Values.service.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      labels:
+        {{- include "ci-check.labels" . | nindent 8 }}
+        {{- include "ci-check.service.selectorLabels" . | nindent 8 }}
+        {{- with .Values.service.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ $name }}
+      enableServiceLinks: false
+      # Running checks get 20 seconds, then those cut short report it.
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: checks-service
+          image: {{ include "ci-check.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: [/checks-service]
+          env:
+            # A YAML number this long would come out as 6.3e+06.
+            - {name: CHECKS_APP_ID, value: {{ .Values.github.appId | int64 | quote }}}
+            - {name: CHECKS_SECRETS_DIR, value: /etc/github-app}
+            - {name: CHECKS_NAMESPACE, value: {{ .Values.sandbox.namespace | quote }}}
+            - {name: CHECKS_REQUIRED_CHECK, value: {{ .Values.github.requiredCheck | quote }}}
+            {{- with .Values.github.apiUrl }}
+            - {name: CHECKS_GITHUB_API_URL, value: {{ . | quote }}}
+            {{- end }}
+            {{- with .Values.tracing.endpoint }}
+            - {name: CHECKS_OTLP_ENDPOINT, value: {{ . | quote }}}
+            {{- end }}
+          ports: [{name: http, containerPort: 8080}]
+          readinessProbe: {httpGet: {path: /health, port: http}}
+          livenessProbe: {httpGet: {path: /health, port: http}, periodSeconds: 30}
+          volumeMounts: [{name: github-app, mountPath: /etc/github-app, readOnly: true}]
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml .Values.service.resources | nindent 12 }}
+      volumes:
+        - {name: github-app, secret: {secretName: {{ .Values.github.existingSecret | quote }}}}
+      {{- with .Values.service.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.service.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.service.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

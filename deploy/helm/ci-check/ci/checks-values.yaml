@@ -1,0 +1,21 @@
+# The two checks of the chart, on the pull requests of one GitHub App.
+github:
+  appId: 6386524
+  existingSecret: ci-check-app
+sandbox:
+  networkPolicy: cilium
+pools:
+  hello-world:
+    checkType: hello-world
+    runtimeClassName: runc # a RuntimeClass of the cluster
+    min: 1
+    max: 4
+    taskTimeoutSeconds: 10
+    resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 64Mi}}
+  workflow-security:
+    checkType: workflow-security
+    runtimeClassName: runc
+    min: 2
+    max: 10
+    taskTimeoutSeconds: 120
+    resources: {requests: {cpu: 500m, memory: 512Mi}, limits: {memory: 1Gi}}

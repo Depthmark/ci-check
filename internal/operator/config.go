@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -23,6 +24,12 @@ type Peer struct{ Namespace, Name string }
 type Config struct {
 	// Namespace holds the pools and their pods, and nothing else.
 	Namespace string
+	// AgentImage is the image of ci-check, which each check pod gets checkd from.
+	AgentImage string
+
+	// PullSecrets are the secrets that the check pods pull their images with, for
+	// a registry that is private.
+	PullSecrets []string
 	// Service is the checks service, the only one to reach a check pod.
 	Service Peer
 	// Broker is the only thing a check pod with grants reaches. Without one,
@@ -38,13 +45,24 @@ type Config struct {
 // ConfigFromEnv reads the POOL_OPERATOR_ variables through getenv, and names
 // the first one that is missing or wrong.
 func ConfigFromEnv(getenv func(string) string) (Config, error) {
-	cfg := Config{Namespace: getenv("POOL_OPERATOR_NAMESPACE"), NetworkPolicy: getenv("POOL_OPERATOR_NETWORK_POLICY")}
+	cfg := Config{
+		Namespace: getenv("POOL_OPERATOR_NAMESPACE"), NetworkPolicy: getenv("POOL_OPERATOR_NETWORK_POLICY"),
+		AgentImage: getenv("POOL_OPERATOR_AGENT_IMAGE"),
+	}
+	for _, name := range strings.Split(getenv("POOL_OPERATOR_PULL_SECRETS"), ",") {
+		if name != "" {
+			cfg.PullSecrets = append(cfg.PullSecrets, name)
+		}
+	}
 	if !label.MatchString(cfg.Namespace) {
 		return Config{}, fmt.Errorf("POOL_OPERATOR_NAMESPACE must be the namespace of the check pods (got %q)", cfg.Namespace)
 	}
 	if cfg.NetworkPolicy != networkPolicyKubernetes && cfg.NetworkPolicy != networkPolicyCilium {
 		return Config{}, fmt.Errorf("POOL_OPERATOR_NETWORK_POLICY must be %q or %q, the kind this cluster enforces (got %q)",
 			networkPolicyKubernetes, networkPolicyCilium, cfg.NetworkPolicy)
+	}
+	if cfg.AgentImage == "" {
+		return Config{}, errors.New("POOL_OPERATOR_AGENT_IMAGE must be the image of ci-check, which holds checkd")
 	}
 	var err error
 	if cfg.Service, err = peer(getenv("POOL_OPERATOR_SERVICE")); err != nil {

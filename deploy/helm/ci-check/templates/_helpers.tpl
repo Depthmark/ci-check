@@ -30,6 +30,11 @@ app.kubernetes.io/name: pool-operator
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
+{{- define "ci-check.service.selectorLabels" -}}
+app.kubernetes.io/name: checks-service
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end }}
+
 {{- define "ci-check.image" -}}
 {{- $repo := .Values.image.repository -}}
 {{- with .Values.image.registry }}{{ $repo = printf "%s/%s" . $repo }}{{ end -}}
@@ -49,5 +54,8 @@ here, since a schema would also refuse a bare `helm lint`. */}}
 {{- end -}}
 {{- if eq .Values.sandbox.namespace .Release.Namespace -}}
 {{- fail "sandbox.namespace must differ from the release's namespace: the operator would close its own network" -}}
+{{- end -}}
+{{- if and .Values.github.appId (not .Values.github.existingSecret) -}}
+{{- fail "github.existingSecret is required with github.appId: the Secret with the App's private-key.pem and webhook-secret" -}}
 {{- end -}}
 {{- end }}

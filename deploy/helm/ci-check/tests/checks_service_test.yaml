@@ -1,0 +1,54 @@
+suite: checks service
+release:
+  name: ci-check
+  namespace: ci-check
+templates:
+  - checks-service.yaml
+values:
+  - ../ci/checks-values.yaml
+tests:
+  - it: is left out without a GitHub App
+    set: {github.appId: 0}
+    asserts: [{hasDocuments: {count: 0}}]
+
+  - it: answers as the App, with the files of its Secret
+    documentSelector: {path: kind, value: Deployment}
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: CHECKS_APP_ID, value: "6386524"}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: CHECKS_NAMESPACE, value: checks-sandbox}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: CHECKS_REQUIRED_CHECK, value: depthmark/required-checks}}
+      - lengthEqual: {path: "spec.template.spec.containers[0].env", count: 4}
+      - equal: {path: "spec.template.spec.volumes[0].secret.secretName", value: ci-check-app}
+      - equal: {path: "spec.template.spec.containers[0].volumeMounts[0].readOnly", value: true}
+
+  - it: is the pod that the sandbox lets in, once and as a non-root user
+    documentSelector: {path: kind, value: Deployment}
+    asserts:
+      - equal: {path: "spec.template.metadata.labels[\"app.kubernetes.io/name\"]", value: checks-service}
+      - equal: {path: spec.replicas, value: 1}
+      - equal: {path: spec.strategy.type, value: Recreate}
+      - equal: {path: spec.template.spec.securityContext.runAsNonRoot, value: true}
+      - equal: {path: "spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem", value: true}
+
+  - it: has rights in the sandbox alone, and none to create a pod, run a command in one or read a secret
+    documentSelector: {path: kind, value: Role}
+    asserts:
+      - equal: {path: metadata.namespace, value: checks-sandbox}
+      - equal:
+          path: rules
+          value:
+            - {apiGroups: [checks.depthmark.dev], resources: [checktypes, sandboxpools], verbs: [list]}
+            - {apiGroups: [""], resources: [pods], verbs: [list, patch, delete]}
+            - {apiGroups: [""], resources: [pods/log], verbs: [get]}
+
+  - it: reaches another GitHub
+    documentSelector: {path: kind, value: Deployment}
+    set: {github.apiUrl: "https://github.example.com/api/v3/"}
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: CHECKS_GITHUB_API_URL, value: "https://github.example.com/api/v3/"}}
+
+  - it: sends its traces to a collector
+    documentSelector: {path: kind, value: Deployment}
+    set: {tracing.endpoint: "http://tempo.monitoring:4318"}
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: CHECKS_OTLP_ENDPOINT, value: "http://tempo.monitoring:4318"}}

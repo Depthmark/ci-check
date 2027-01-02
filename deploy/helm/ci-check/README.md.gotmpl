@@ -1,60 +1,95 @@
 # ci-check
 
-Deploys [ci-check](https://github.com/Depthmark/ci-check), which runs each check of a pull request in a pod of its own.
-
-**Preview:** it installs the pool operator, which keeps warm, single-use check pods ready and closes the network around them. Nothing reads pull requests yet.
+Deploys [ci-check](https://github.com/Depthmark/ci-check): the checks service, which answers the pull requests of a GitHub App, and the pool operator, which keeps warm, single-use check pods ready and closes the network around them.
 
 ## Install
 
-Needs Kubernetes 1.33 or later, and nodes that allow user namespaces: Talos does not until `user.max_user_namespaces` is set.
+It needs:
 
-1. Create the namespace of the check pods, for them alone:
+- **Kubernetes 1.35 or later**, with containerd 2.1 or CRI-O 1.33 or later, because check pods mount the images of their scanners. Helm refuses an older Kubernetes.
+- **Nodes that allow user namespaces.** Talos does not until `user.max_user_namespaces` is set.
+- **A way to `ghcr.io` and Docker Hub** from the nodes, or [a mirror](#update-the-scanners).
+
+1. Create a GitHub App with Checks (write), Contents (read) and Pull requests (read), and the events `Pull request` and `Check run`.
+2. Create both namespaces, that of the check pods for them alone, and the App's Secret:
    ```bash
    kubectl create namespace checks-sandbox
    kubectl label namespace checks-sandbox pod-security.kubernetes.io/enforce=restricted
+   kubectl create namespace ci-check
+   kubectl -n ci-check create secret generic ci-check-app --from-file=private-key.pem --from-file=webhook-secret
    ```
-2. Write `values.yaml`:
-   ```yaml
-   sandbox:
-     networkPolicy: cilium # or kubernetes, when the cluster runs another network
-   checkTypes:
-     workflow-security: {grants: []} # the egress of all its jobs: none, DNS included
-   pools:
-     workflow-security-general:
-       checkType: workflow-security
-       image: ghcr.io/example/workflow-scan@sha256:<digest> # has checkd on its PATH, and runs as non-root
-       runtimeClassName: runc # a RuntimeClass of the cluster. No default: this is the isolation you choose
-       min: 2
-       max: 10
-       taskTimeoutSeconds: 120
-       resources: {requests: {cpu: 500m, memory: 512Mi}, limits: {memory: 1Gi}}
-   ```
-3. Install the chart:
+3. Choose how check pods are isolated. `kubectl get runtimeclass` lists what the cluster has, and there is no default. `runc` shares the node's kernel: keep it for a lab, and use a VM runtime such as Kata where outsiders can open a pull request. For `runc`:
    ```bash
-   helm install ci-check oci://ghcr.io/depthmark/charts/ci-check -n ci-check --create-namespace -f values.yaml
+   kubectl create -f - <<< '{"apiVersion": "node.k8s.io/v1", "kind": "RuntimeClass", "metadata": {"name": "runc"}, "handler": "runc"}'
    ```
+4. Write `values.yaml` from [this example](https://github.com/Depthmark/ci-check/blob/main/deploy/helm/ci-check/ci/workflow-security-values.yaml), with your App and your runtime class. It runs `workflow-security` alone. Each check type needs a pool: remove one you do not want with `null`.
+5. Run `helm install ci-check oci://ghcr.io/depthmark/charts/ci-check --version <version> -n ci-check -f values.yaml`.
+6. Publish `/webhook` of the Service `ci-check-checks-service`, and nothing else of it, as the App's webhook URL.
 
-`kubectl -n checks-sandbox get sandboxpools` shows each pool's check, size and grants, and why a pod cannot start.
+## Roll out workflow-security
 
-## Open the egress of a check
+It runs on every repository that the App is installed on, and blocks nothing until a ruleset requires it.
 
-A job reaches the broker or nothing at all, and its grants say what the broker lets through. Without `operator.broker`, a pool with grants does not run.
+1. Install the App on one repository, and open a pull request that changes a workflow. `depthmark/review-baseline` shows what each scanner found.
+2. Fix the findings, or hide one in the scanner's own file, such as `zizmor.yml` or `.poutine.yml`.
+3. In the repository's ruleset, require `depthmark/required-checks` alone, with your App as its source. It passes when every check that the pull request needs does, and its summary says who requires each.
+4. Install the App on the next repositories, and do the same.
 
-- **For all jobs of a type:** the `grants` of its check type, such as `[github-git, advisories]`.
-- **For one pool:** the `grants` of the pool are added to those. A pool cannot remove a default.
-- **A change** replaces the warm pods, and a running job keeps what it had. To cut a grant at once, remove it from the broker's configuration and restart the broker.
-- **With `kubernetes` policies,** one elsewhere that allows DNS to every pod opens it here too, and a network may close a new pod late: kind's takes 0.3 s. `cilium` has neither limit.
+To go back, remove the rule: pull requests merge again at once, whatever the App says.
 
-## Size
+## Update the scanners
 
-A pool holds one pod for each waiting job, plus the pods it expects to lose while a new one boots, between `min` and `max`. It grows at once, and shrinks five minutes after a peak. The operator reads `depthmark_checks_pool_waiting{pool}` and `depthmark_checks_pool_claims_total{pool}` from each replica behind `operator.metricsUrl`. When one does not answer, the pools keep their size. A pod still claimed two minutes after its task's timeout is deleted.
+The chart pins each scanner by digest, so an upgrade of the chart can bring new versions. They can find more, and so block pull requests that passed.
 
-## Upgrade and remove
+1. Read the release notes, and upgrade a test installation before the one that blocks merges.
+2. To keep or take back one version, or to pull from a registry that asks the nodes for no password, name the image in your values:
+   ```yaml
+   checkTypes:
+     workflow-security:
+       image: registry.example.com/zizmor:1.33.1@sha256:...   # zizmor
+       tools:
+         poutine: {image: 'registry.example.com/poutine:1.1.7@sha256:...'}
+   ```
+3. Remove it once the chart has the version you want: until then it hides every update.
 
-Helm installs the resource types once, then never changes or deletes them. Before an upgrade, apply those of the new version, or set `crds: CreateReplace` in Flux:
-```bash
-helm show crds oci://ghcr.io/depthmark/charts/ci-check --version <version> | kubectl apply --server-side --force-conflicts -f -
+## Define a check
+
+Add a check type, with the images of its programs by digest, and a pool:
+
+```yaml
+checkTypes:
+  yaml-style:
+    grants: []                      # its network: none, DNS included
+    reportsIn: example/yaml-style   # its check run
+    mandatory:                      # who cannot do without it: one rule that fits is enough
+      - repos: [infra-*]
+      - customProperties: {repo-type: [application, library]}
+    image: example/yamllint:1.0@sha256:...   # the root of its pods, without it that of ci-check
+    tools: {}                       # more images, each in a folder: /tools/<name>
+    inputs: {include: ['*.yml']}    # what it is about: a commit without any of these has nothing to check
+    steps:
+      - {name: yamllint, cmd: [yamllint, .]}
 ```
-After `helm uninstall`, delete the `checks-sandbox` namespace: a pod that a job still held stays there, with its network closed.
+
+- **An image** is the one its authors publish: ci-check adds what it needs. It runs as user 65532, on a read-only root.
+- **A step passes** when it exits with 0, and the check run shows its output. With `format: sarif`, each finding goes on its line, `blocking` is the lowest level that fails the check, and `docs` is where links to the rules may go.
+- **To try a scanner** before it can stop anybody, give its step `blocking: never`: its findings are shown, and fail nothing. It needs `format: sarif`.
+- **A step that breaks**, runs out of time or writes no report fails the check: nothing passes because a program could not run.
+- **`inputs.ignoreFiles`** are the files that hide findings. A fork gets those of the default branch.
+
+## Choose who needs it
+
+A pull request gets the checks that are `mandatory` for its repository, and those that [the repository asks for](https://github.com/Depthmark/ci-check#choose-the-checks-of-a-repository).
+
+- **A custom property** is one of the organization's. Let only the organization set its values, or a repository can excuse itself. One without a value fits every rule on that property, until it gets one.
+- **A change** of a rule or of a property counts from the next push, or once somebody runs a check of the pull request again.
+
+## Operate it
+
+- **Look:** `kubectl -n checks-sandbox get checktypes,sandboxpools` shows each check, who needs it, the size of its pool, and why a pod cannot start.
+- **Egress:** a job reaches the broker or nothing at all, and its grants, those of its type and of its pool, say what the broker lets through. A pool with grants does not run without `operator.broker`. With `kubernetes` policies, one elsewhere that allows DNS to every pod opens it here too, and a network may close a new pod late: kind's takes 0.3 s. `cilium` has neither limit.
+- **Size:** a pool holds one pod for each waiting job, plus those it expects to lose while a new one boots, between `min` and `max`. It grows at once, and shrinks five minutes after a peak. A pod still claimed two minutes after its task's timeout is deleted.
+- **Upgrade:** Helm installs the resource types once, then never changes them. Set `crds: CreateReplace` in Flux, or first run `helm show crds oci://ghcr.io/depthmark/charts/ci-check --version <version> | kubectl apply --server-side --force-conflicts -f -`.
+- **Remove:** after `helm uninstall`, delete the `checks-sandbox` namespace. A pod that a job still held stays there, with its network closed.
 
 {{ template "chart.valuesSection" . }}

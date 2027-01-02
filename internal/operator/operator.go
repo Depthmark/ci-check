@@ -101,9 +101,9 @@ func (o *Operator) pass(ctx context.Context) error {
 	if err := o.api.Do(ctx, http.MethodGet, path+"checktypes", "", nil, &types); err != nil {
 		return fmt.Errorf("listing the check types: %w", err)
 	}
-	defaults := map[string][]string{}
+	checkTypes := map[string]CheckType{}
 	for _, t := range types.Items {
-		defaults[t.Metadata.Name] = t.Spec.Grants
+		checkTypes[t.Metadata.Name] = t
 	}
 	var pods struct {
 		Items []pod `json:"items"`
@@ -146,7 +146,7 @@ func (o *Operator) pass(ctx context.Context) error {
 		byPool[p.pool()] = append(byPool[p.pool()], p)
 	}
 	for _, p := range pools.Items {
-		if err := o.reconcile(ctx, now, p, defaults, count(byPool[p.Metadata.Name]), loads); err != nil {
+		if err := o.reconcile(ctx, now, p, checkTypes, count(byPool[p.Metadata.Name]), loads); err != nil {
 			errs = append(errs, fmt.Errorf("pool %s: %w", p.Metadata.Name, err))
 		}
 	}
@@ -160,12 +160,11 @@ func (o *Operator) pass(ctx context.Context) error {
 }
 
 // reconcile applies the Deployment of one pool and records what it saw.
-// defaults are the grants of each check type, and loads is nil when the demand
-// is unknown.
-func (o *Operator) reconcile(ctx context.Context, now time.Time, p Pool, defaults map[string][]string, c census, loads map[string]load) error {
+// loads is nil when the demand is unknown.
+func (o *Operator) reconcile(ctx context.Context, now time.Time, p Pool, checkTypes map[string]CheckType, c census, loads map[string]load) error {
 	name := p.Metadata.Name
-	granted, known := defaults[p.Spec.CheckType]
-	for _, grant := range granted {
+	checkType, known := checkTypes[p.Spec.CheckType]
+	for _, grant := range checkType.Spec.Grants {
 		// Behind the pool's own: the broker takes the first that allows a
 		// request, so a pool can replace the credential of a default.
 		if !slices.Contains(p.Spec.Grants, grant) {
@@ -175,11 +174,12 @@ func (o *Operator) reconcile(ctx context.Context, now time.Time, p Pool, default
 	status := PoolStatus{
 		Ready: c.ready, Claimed: c.claimed, Grants: strings.Join(p.Spec.Grants, ","), Message: brokerless(p, o.cfg),
 	}
+	if !known {
+		// Its images are not known either, so what runs stays as it is.
+		status.Message = "no CheckType is named " + p.Spec.CheckType
+	}
 	if status.Message == "" {
 		status.Message = c.stuck
-		if !known && c.stuck == "" {
-			status.Message = "no CheckType is named " + p.Spec.CheckType + ", so this pool has no default grants"
-		}
 		var l *load
 		if loads != nil {
 			asked := loads[name]
@@ -195,7 +195,7 @@ func (o *Operator) reconcile(ctx context.Context, now time.Time, p Pool, default
 				Conditions []condition `json:"conditions"`
 			} `json:"status"`
 		}
-		if err := o.apply(ctx, deployment(o.cfg.Namespace, p, status.Target), &applied); err != nil {
+		if err := o.apply(ctx, deployment(o.cfg, p, checkType, status.Target), &applied); err != nil {
 			return fmt.Errorf("applying its Deployment: %w", err)
 		}
 		for _, c := range applied.Status.Conditions {

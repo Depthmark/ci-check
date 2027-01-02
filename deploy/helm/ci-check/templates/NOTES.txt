@@ -1,11 +1,22 @@
 The pool operator runs as {{ include "ci-check.fullname" . }}-pool-operator in {{ .Release.Namespace }}, and closes the network of every pod in {{ .Values.sandbox.namespace }}.
 
-This is a preview: ci-check {{ .Chart.AppVersion }} keeps check pods ready, but reads no pull request yet.
+{{ if .Values.github.appId -}}
+The checks service answers as GitHub App {{ .Values.github.appId | int64 }}. Publish this path, and nothing else of it, as the App's webhook URL:
+  {{ include "ci-check.fullname" . }}-checks-service.{{ .Release.Namespace }}.svc:8080/webhook
 
-{{- if not .Values.pools }}
+Require this check, and no other of the App, in the ruleset of each repository:
+  {{ .Values.github.requiredCheck }}
+{{- $run := list }}
+{{- range .Values.pools }}{{ $run = append $run .checkType }}{{ end }}
+{{- range $name, $type := .Values.checkTypes }}
+{{- if and $type $type.steps (not (has $name $run)) }}
 
-No pool is set: write one under `pools`, and its type under `checkTypes`.
+No pool here runs {{ $name }}, so it fails wherever it is required. Give it one, or remove it with `null`.
+{{- end }}
+{{- end }}
+{{- else -}}
+No pull request is read: set `github.appId`.
 {{- end }}
 
-See the size of each pool, and why a pod cannot start:
-  kubectl -n {{ .Values.sandbox.namespace }} get sandboxpools
+See each check, the size of its pool, and why a pod cannot start:
+  kubectl -n {{ .Values.sandbox.namespace }} get checktypes,sandboxpools

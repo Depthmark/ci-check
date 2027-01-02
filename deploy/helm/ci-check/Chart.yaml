@@ -7,8 +7,8 @@ type: application
 version: 0.0.0
 appVersion: "0.0.0"
 # x-release-please-end
-# Each check pod gets its own user namespace, on by default from 1.33.
-kubeVersion: ">=1.33.0-0"
+# Each check pod mounts the images of its tools, on by default from 1.35.
+kubeVersion: ">=1.35.0-0"
 home: https://github.com/Depthmark/ci-check
 keywords:
   - github-actions

@@ -5,8 +5,8 @@ release:
 templates:
   - sandbox.yaml
 tests:
-  - it: holds the two accounts of the check pods, with no token, before any pool exists
-    set: {sandbox.networkPolicy: cilium}
+  - it: holds the two accounts of the check pods, with no token, before any check exists
+    set: {sandbox.networkPolicy: cilium, checkTypes: {hello-world: null, workflow-security: null}}
     asserts:
       - hasDocuments: {count: 2}
       - isKind: {of: ServiceAccount}
@@ -20,15 +20,14 @@ tests:
   - it: writes a check type and a pool as they are, in the sandbox
     values: [../ci/broker-values.yaml]
     asserts:
-      - hasDocuments: {count: 6}
+      - hasDocuments: {count: 7}
       - equal: {path: metadata.namespace, value: sandbox}
-      - equal: {path: spec, value: {grants: [github-read, advisories]}}
+      - equal: {path: spec, value: {grants: [github-read, advisories], image: "ghcr.io/example/workflow-scan@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", tools: {git: {image: "ghcr.io/example/git@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}}}
         documentSelector: {path: metadata.name, value: workflow-security-online}
       - equal:
           path: spec
           value:
             checkType: workflow-security-online
-            image: ghcr.io/example/workflow-scan@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
             runtimeClassName: kata
             hostUsers: true
             min: 1
@@ -41,7 +40,23 @@ tests:
   - it: keeps an empty list of grants and a minimum of zero
     values: [../ci/broker-values.yaml]
     asserts:
-      - equal: {path: spec, value: {grants: []}}
+      - equal: {path: spec.grants, value: []}
         documentSelector: {path: metadata.name, value: workflow-security}
       - equal: {path: spec.min, value: 0}
         documentSelector: {path: metadata.name, value: offline}
+
+  - it: defines two checks that need no network, one of them mandatory everywhere
+    set: {sandbox.networkPolicy: cilium}
+    asserts:
+      - equal:
+          path: spec
+          value: {grants: [], reportsIn: depthmark/hello-world, steps: [{name: hello-world, cmd: [hello-world]}]}
+        documentSelector: {path: metadata.name, value: hello-world}
+      - equal: {path: spec.grants, value: []}
+        documentSelector: {path: metadata.name, value: workflow-security}
+      - equal: {path: spec.mandatory, value: [{repos: ['*']}]}
+        documentSelector: {path: metadata.name, value: workflow-security}
+      - equal: {path: spec.reportsIn, value: depthmark/review-baseline}
+        documentSelector: {path: metadata.name, value: workflow-security}
+      - lengthEqual: {path: spec.steps, count: 4}
+        documentSelector: {path: metadata.name, value: workflow-security}

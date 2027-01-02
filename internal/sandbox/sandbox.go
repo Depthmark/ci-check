@@ -11,6 +11,10 @@ const (
 	// from. The broker signs in its name.
 	LabelCheckType = "checks.depthmark.dev/check-type"
 
+	// LabelGeneration is the generation of the check type that the pod was made
+	// for. The checks service claims only pods of the generation it reads.
+	LabelGeneration = "checks.depthmark.dev/check-type-generation"
+
 	// LabelState is StateWarm until the checks service claims the pod for one
 	// job. The claim makes it StateClaimed, which takes the pod out of its
 	// pool for good.
@@ -51,4 +55,11 @@ const (
 	// broker takes the requests of a check.
 	AgentPort  = 7443
 	BrokerPort = 8443
+)
+
+// ToolsDir is where a check pod finds the images of its check type, each in a
+// folder of its name, and that of ci-check in the one called ToolsAgent.
+const (
+	ToolsDir   = "/tools"
+	ToolsAgent = "ci-check"
 )
