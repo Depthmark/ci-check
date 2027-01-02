@@ -70,7 +70,11 @@ func main() {
 	case len(os.Args) == 1:
 		serve()
 	case os.Args[1] == "open":
-		open(os.Args[2], len(os.Args) > 3)
+		status, err := deliver(os.Args[2], len(os.Args) > 3)
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(status)
 	case os.Args[1] == "runs":
 		runs(os.Args[2])
 	}
@@ -86,7 +90,15 @@ func serve() {
 		sha("e"):          hidden(),
 		sha("f"):          {".github/workflows/ci.yml": clean, "action.yml@": "hidden.txt", "hidden.txt": "x"},
 		sha("1"):          {check.OptInFile: "_version: 1\nopt_in: [absent]\n", "infra/main.tf": "x"},
-	}}
+		sha("2"):          {"README.md": "x"},
+	},
+		// The service was down for this one, and gets it only if it asks.
+		Deliveries: []map[string]any{{
+			"id": 2, "guid": "kind-2", "status": "failed to connect to host", "status_code": 502,
+			"event": "pull_request", "action": "opened", "delivered_at": time.Now().UTC().Format(time.RFC3339),
+		}},
+		Redeliver: func(id string) { go func() { log.Print(deliver(id, false)) }() },
+	}
 	mux := http.NewServeMux()
 	mux.Handle("/", gh)
 	mux.HandleFunc("GET /written", func(w http.ResponseWriter, _ *http.Request) { _ = json.MarshalWrite(w, gh.CheckRuns()) })
@@ -94,7 +106,8 @@ func serve() {
 	log.Fatal(srv.ListenAndServe())
 }
 
-func open(name string, fork bool) {
+// deliver sends a pull request to the service, and returns what it answers.
+func deliver(name string, fork bool) (int, error) {
 	from := 1
 	if fork {
 		from = 2
@@ -107,7 +120,7 @@ func open(name string, fork bool) {
 	mac.Write(body)
 	req, err := http.NewRequest(http.MethodPost, service, bytes.NewReader(body))
 	if err != nil {
-		log.Fatal(err)
+		return 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-GitHub-Event", "pull_request")
@@ -115,14 +128,14 @@ func open(name string, fork bool) {
 	req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		log.Fatal(err)
+		return 0, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	answer, _ := io.ReadAll(resp.Body)
-	fmt.Println(resp.StatusCode)
 	if resp.StatusCode != http.StatusAccepted {
-		log.Fatalf("%s", answer)
+		answer, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, fmt.Errorf("%d: %s", resp.StatusCode, answer)
 	}
+	return resp.StatusCode, nil
 }
 
 func runs(name string) {

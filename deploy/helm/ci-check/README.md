@@ -37,6 +37,16 @@ It runs on every repository that the App is installed on, and blocks nothing unt
 
 To go back, remove the rule: pull requests merge again at once, whatever the App says.
 
+## Missed webhooks
+
+GitHub sends each webhook once. The service reads GitHub's log of them when it starts and every 5 minutes, and asks for those that failed to be sent again. The App needs no more permissions for it.
+
+- **How far back:** 3 days, which is as long as GitHub keeps them.
+- **How fast:** 50 every 5 minutes, so that a long outage does not fill the pools.
+- **How often:** 3 times for each. After that the service logs `missed delivery given up` with its `delivery_id`. Restart the service, or redeliver it from the App's Advanced page.
+
+A webhook that the service accepted is not sent again. If the service crashes while it checks that pull request, push to it again, or close and reopen it.
+
 ## Update the scanners
 
 The chart pins each scanner by digest, so an upgrade of the chart can bring new versions. They can find more, and so block pull requests that passed.

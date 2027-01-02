@@ -10,6 +10,7 @@ import (
 	"encoding/json/v2"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +29,11 @@ type GitHub struct {
 	// answered 502 first.
 	Truncated bool
 	Fail      int
+
+	// Deliveries are those of the App, the newest first, listed two to a
+	// page. Redeliver is called with the ID of one to send again.
+	Deliveries []map[string]any
+	Redeliver  func(id string)
 
 	mu    sync.Mutex
 	calls []string         // guarded by mu
@@ -51,6 +57,10 @@ func (g *GitHub) CheckRuns() []map[string]any {
 func (g *GitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if path, ok := strings.CutPrefix(r.URL.Path, "/app/hook/deliveries"); ok {
+		g.deliveries(w, r, path)
+		return
+	}
 	var body map[string]any
 	if r.Method == http.MethodPost {
 		if err := json.UnmarshalRead(r.Body, &body); err != nil {
@@ -130,12 +140,32 @@ func (g *GitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// deliveries answers the App itself, and no installation.
+func (g *GitHub) deliveries(w http.ResponseWriter, r *http.Request, path string) {
+	g.calls = append(g.calls, r.Method+" deliveries"+path)
+	if token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); !ok || strings.Count(token, ".") != 2 {
+		answer(w, http.StatusUnauthorized, map[string]any{"message": "this is no JWT"})
+		return
+	}
+	if id, ok := strings.CutSuffix(path, "/attempts"); ok && r.Method == http.MethodPost {
+		g.Redeliver(strings.TrimPrefix(id, "/"))
+		answer(w, http.StatusAccepted, map[string]any{})
+		return
+	}
+	from, _ := strconv.Atoi(r.URL.Query().Get("cursor"))
+	to := min(from+2, len(g.Deliveries))
+	if to < len(g.Deliveries) {
+		w.Header().Set("Link", `<http://`+r.Host+r.URL.Path+`?cursor=`+strconv.Itoa(to)+`>; rel="next"`)
+	}
+	answer(w, http.StatusOK, g.Deliveries[from:to])
+}
+
 func blobSHA(content string) string {
 	sum := sha1.Sum([]byte(content)) //nolint:gosec // as long as a Git object ID, and nothing more
 	return hex.EncodeToString(sum[:])
 }
 
-func answer(w http.ResponseWriter, status int, body map[string]any) {
+func answer(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.MarshalWrite(w, body)

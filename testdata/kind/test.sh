@@ -311,8 +311,9 @@ eventually "but not those of a fork" "$fail $four" github runs e
 eventually "a link instead of a file to read fails the check" "$fail failure: This check could not run" github runs f
 eventually "so does asking for a check that does not exist, beside those that run" \
   "$(others 'Hello World' 'failure: The required checks are not all known') success: Nothing to check" github runs 1
+eventually "a pull request whose delivery failed is asked for again, and checked" "$pass success: Nothing to check" github runs 2
 ran() { kubectl -n ci-check logs deployment/ci-check-checks-service -c checks-service | grep -o '"pod":"[^"]*"' | sort -u | wc -l | tr -d ' '; }
-expect "each of the twelve checks that ran had a pod of its own" 12 "$(ran)"
+expect "each of the thirteen checks that ran had a pod of its own" 13 "$(ran)"
 claimed() { sandbox get sandboxpools critical hello-world workflow-security -o 'jsonpath={.items[*].status.claimed}'; }
 eventually "which is gone" "0 0 0" claimed
 [ $failed = 0 ] || kubectl -n ci-check logs deployment/ci-check-checks-service -c checks-service --tail=30

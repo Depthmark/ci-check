@@ -30,6 +30,18 @@ var (
 // errIgnored is a delivery that asks for no check.
 var errIgnored = errors.New("ignored")
 
+// asks says whether an event can ask for a check, from what GitHub's log of the
+// deliveries keeps of it.
+func asks(event, action string) bool {
+	switch event {
+	case "pull_request":
+		return action == "opened" || action == "synchronize" || action == "reopened" || action == "edited"
+	case "check_run", "check_suite":
+		return action == "rerequested"
+	}
+	return false
+}
+
 type endpoint struct {
 	appID   int64
 	enqueue func(pipeline.Job) error
@@ -59,7 +71,7 @@ func (e *endpoint) deliver(w http.ResponseWriter, r *http.Request, d ghwebhook.D
 		return
 	}
 	if err := e.enqueue(job); err != nil {
-		// GitHub marks the delivery as failed, and it can be sent again.
+		// GitHub marks the delivery as failed, and Resend asks for it again.
 		log.ErrorContext(r.Context(), "head not queued", "error", err)
 		answer(w, http.StatusServiceUnavailable, err.Error(), job.TraceID)
 		return
@@ -84,20 +96,17 @@ func (e *endpoint) job(d ghwebhook.Delivery) (pipeline.Job, error) {
 	if err != nil {
 		return pipeline.Job{}, errors.New("the payload cannot be read")
 	}
+	if e, ok := event.(interface{ GetAction() string }); !ok || !asks(d.Event, e.GetAction()) {
+		return pipeline.Job{}, errIgnored
+	}
 	var j pipeline.Job
 	var repo *github.Repository
 	switch event := event.(type) {
 	case *github.PullRequestEvent:
 		repo = event.GetRepo()
 		pr := event.GetPullRequest()
-		switch event.GetAction() {
-		case "opened", "synchronize", "reopened":
-		case "edited":
-			// Only a change of base asks for a check, and only one onto the default branch.
-			if event.GetChanges().GetBase() == nil {
-				return j, errIgnored
-			}
-		default:
+		// Only a change of base asks for a check, and only one onto the default branch.
+		if event.GetAction() == "edited" && event.GetChanges().GetBase() == nil {
 			return j, errIgnored
 		}
 		if pr.GetBase().GetRef() != repo.GetDefaultBranch() {
@@ -110,7 +119,7 @@ func (e *endpoint) job(d ghwebhook.Delivery) (pipeline.Job, error) {
 	case *github.CheckRunEvent:
 		repo = event.GetRepo()
 		run := event.GetCheckRun()
-		if event.GetAction() != "rerequested" || run.GetApp().GetID() != e.appID {
+		if run.GetApp().GetID() != e.appID {
 			return j, errIgnored
 		}
 		if err := j.SetExternalID(run.GetExternalID()); err != nil {
@@ -121,7 +130,7 @@ func (e *endpoint) job(d ghwebhook.Delivery) (pipeline.Job, error) {
 	case *github.CheckSuiteEvent:
 		repo = event.GetRepo()
 		suite := event.GetCheckSuite()
-		if event.GetAction() != "rerequested" || suite.GetApp().GetID() != e.appID || len(suite.PullRequests) != 1 {
+		if suite.GetApp().GetID() != e.appID || len(suite.PullRequests) != 1 {
 			return j, errIgnored
 		}
 		pr := suite.PullRequests[0]

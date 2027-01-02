@@ -2,7 +2,7 @@
 
 A GitHub App that runs each check a pull request needs in its own sandbox, and reports each in a check run.
 
-Status: preview. One replica, whose waiting checks end with it.
+Status: preview. One replica, whose waiting checks end with it. Webhooks that it missed while it was down [come back](deploy/helm/ci-check/README.md#missed-webhooks).
 
 ## Checks
 
