@@ -44,9 +44,18 @@ tests:
           path: spec.template.spec.containers[0].env
           value:
             - {name: POOL_OPERATOR_NAMESPACE, value: checks-sandbox}
+            - {name: POOL_OPERATOR_PULL_SECRETS, value: ""}
             - {name: POOL_OPERATOR_AGENT_IMAGE, value: "ghcr.io/depthmark/ci-check:0.0.0"}
             - {name: POOL_OPERATOR_SERVICE, value: checks/checks-service}
             - {name: POOL_OPERATOR_NETWORK_POLICY, value: cilium}
+
+  - it: names the pull secrets that the check pods need
+    documentSelector: {path: kind, value: Deployment}
+    set: {imagePullSecrets: [{name: one}, {name: two}]}
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: POOL_OPERATOR_PULL_SECRETS, value: "one,two"}
 
   - it: names the broker and the source of the demand when they are set
     documentSelector: {path: kind, value: Deployment}

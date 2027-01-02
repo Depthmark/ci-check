@@ -133,7 +133,7 @@ A pull request gets the checks that are `mandatory` for its repository, and thos
 | service.nodeSelector | object | `{}` | Node selector |
 | service.podAnnotations | object | `{}` | Pod annotations |
 | service.podLabels | object | `{}` | Pod labels |
-| service.resources.limits.memory | string | `"512Mi"` |  |
+| service.resources.limits.memory | string | `"1536Mi"` |  |
 | service.resources.requests.cpu | string | `"50m"` |  |
 | service.resources.requests.memory | string | `"64Mi"` |  |
 | service.tolerations | list | `[]` | Tolerations |
