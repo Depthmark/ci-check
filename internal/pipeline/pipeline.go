@@ -26,7 +26,7 @@ import (
 )
 
 // maxJobs bounds the heads that run or wait. Past it, GitHub marks the delivery
-// as failed, and it can be sent again.
+// as failed, and webhook.Resend asks for it again.
 const maxJobs = 1000
 
 // reportAtMost is how long a check run may take to be written.

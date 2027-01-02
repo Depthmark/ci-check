@@ -89,7 +89,8 @@ func run(logger *slog.Logger) error {
 			return fmt.Errorf("CHECKS_OTLP_ENDPOINT: %w", err)
 		}
 	}
-	jobs := pipeline.New(ghclient.New(app, apiURL), pools, required, logger, tracer)
+	gh := ghclient.New(app, apiURL)
+	jobs := pipeline.New(gh, pools, required, logger, tracer)
 	hook, err := webhook.New(verifier, appID, jobs.Enqueue, logger)
 	if err != nil {
 		return err
@@ -107,6 +108,7 @@ func run(logger *slog.Logger) error {
 	go pools.Run(ctx)
 	served := make(chan error, 1)
 	go func() { served <- srv.ListenAndServe() }()
+	go webhook.Resend(ctx, gh, logger)
 	for _, c := range pools.Checks() {
 		if c.Pool == "" {
 			logger.Warn("no pool runs this check, so it fails where it is required", "check", c.Name)
